@@ -275,7 +275,7 @@ function calcularStock() {
   const ins = {}, pt = {}, env = {};
   const E = n => (env[n] = env[n] || { ret: 0, prod: 0, dano: 0, aj: 0, stock: 0 });
   const I = id => (ins[id] = ins[id] || { rec: 0, prod: 0, dano: 0, perd: 0, aj: 0, stock: 0 });
-  const P = n => (pt[n] = pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, aj: 0, stock: 0 });
+  const P = n => (pt[n] = pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, falt: 0, aj: 0, stock: 0 });
   /* [PRODUCCIÓN→PT] Materia prima EN PRODUCCIÓN = lo que producción recibió de bodega − lo consumido según receta ± ajuste */
   const lin = {}, L = id => (lin[id] = lin[id] || { rec: 0, cons: 0, aj: 0, dano: 0, stock: 0 });
   for (const m of S.movs) {
@@ -300,7 +300,8 @@ function calcularStock() {
         case 'RETORNO_ENVASE': E(it.nombre).ret += q; break;
         case 'TERMINADO': P(it.nombre).term += q; break;
         /* [PRODUCCIÓN→PT] Entra a la bodega de terminado solo lo que P. terminado aceptó */
-        case 'PRODUCIDO': if (m.envioPT && m.envioPT.estado !== 'PENDIENTE') P(it.nombre).term += Number(m.envioPT.recibido?.[it.nombre]) || 0; break;
+        /* [CUADRE P.T.] Entra EXACTAMENTE lo que envió Producción; lo dañado y lo faltante que reportó P. terminado se descuentan aparte (el stock neto no cambia) */
+        case 'PRODUCIDO': if (m.envioPT && m.envioPT.estado !== 'PENDIENTE') { const x = P(it.nombre); x.term += q; x.dano += Number(m.envioPT.danado?.[it.nombre]) || 0; x.falt += Number(m.envioPT.faltante?.[it.nombre]) || 0; } break;
         case 'CARGA': P(it.nombre).carga += q; break;
         case 'DEVOLUCION': P(it.nombre).dev += q; break;
         case 'DANO': if (m.area === 'INSUMOS') I(it.id).dano += q; else if (m.area === 'ENVASES') E(it.nombre).dano += q; else if (m.area === 'LINEA') L(it.id).dano += q; /* [PROD. DIARIO] */ else P(it.nombre).dano += q; break;
@@ -311,7 +312,7 @@ function calcularStock() {
   }
   Object.values(lin).forEach(s => s.stock = Math.round((s.rec - s.cons + s.aj - s.dano) * 10000) / 10000);
   Object.values(ins).forEach(s => s.stock = s.rec - s.prod - s.dano - s.perd + s.aj); /* [ENTREGA] − pérdida */
-  Object.values(pt).forEach(s => s.stock = s.term - s.carga + s.dev - s.dano + s.aj);
+  Object.values(pt).forEach(s => s.stock = s.term - s.carga + s.dev - s.dano - s.falt + s.aj);
   Object.values(env).forEach(s => s.stock = s.ret - s.prod - s.dano + s.aj);
   return { ins, pt, env, lin };
 }
@@ -1100,10 +1101,10 @@ function renderStock() {
     const nombres = [...new Set([...S.productos.map(p => p.nombre), ...Object.keys(st.pt)])].sort();
     const total = nombres.reduce((a, n) => a + (st.pt[n]?.stock || 0), 0);
     cuerpo = `<div class="kpis"><div class="kpi" style="border-color:var(--e3)"><span>Unidades en bodega de terminado</span><b>${num(total)}</b></div></div>
-      <div class="card"><h2>Producto terminado</h2><p class="hint">En bodega = terminado (lo aceptado de Producción) − cargado + devuelto − dañado ± ajuste. Lo que está en los camiones ya no cuenta aquí.</p>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Cargado</th><th class="n">Devuelto</th><th class="n">Dañado</th><th class="n">Ajuste</th><th class="n">En bodega</th></tr></thead><tbody>
-      ${nombres.map(n => { const s = st.pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, aj: 0, stock: 0 };
-        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.carga)}</td><td class="n">${num(s.dev)}</td><td class="n">${num(s.dano)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}
+      <div class="card"><h2>Producto terminado</h2><p class="hint">En bodega = terminado (lo que envió Producción) − cargado + devuelto − dañado − faltante ± ajuste. Lo que está en los camiones ya no cuenta aquí.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Cargado</th><th class="n">Devuelto</th><th class="n">Dañado</th><th class="n">Faltante</th><th class="n">Ajuste</th><th class="n">En bodega</th></tr></thead><tbody>
+      ${nombres.map(n => { const s = st.pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
+        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.carga)}</td><td class="n">${num(s.dev)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
   }
   return `<div class="card"><h2>Stock actual</h2><p class="hint">Se calcula en vivo con todos los movimientos no anulados.</p>${seg}</div>${cuerpo}`;
