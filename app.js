@@ -656,6 +656,14 @@ function etiquetaStock(c, it, st) {
       + pill('Por confirmar', r.pend[it.id] || 0, '#fff4d6', '#8a5a00')
       + pill('En producción', st.lin[it.id]?.stock || 0, '#e3eefc', '#1a4f8f');
   }
+  if (c.etapa === 'CARGA') { /* [P.T.→CARGA] se carga solo lo que Carga ya recibió; se muestra dónde está el resto */
+    const enPT = st.pt[it.nombre]?.stock || 0, porConf = entregasCarga().filter(m => m.entregaCarga.estado === 'PENDIENTE').reduce((a, m) => a + (m.items || []).filter(x => x.nombre === it.nombre).reduce((b, x) => b + (Number(x.cantidad) || 0), 0), 0);
+    const pill = (t, v, bg, c2) => `<span style="display:inline-block;margin:3px 6px 0 0;padding:3px 8px;border-radius:999px;font-size:12px;font-weight:700;background:${bg};color:${c2}">${t}: ${num(v)}</span>`;
+    return `<span style="display:block;font-size:15px;font-weight:800;color:var(--navy)">Disponible en Carga: <b style="font-size:17px">${num(it.stock)}</b></span>`
+      + pill('En P. terminado (sin entregar)', enPT, '#e3eefc', '#1a4f8f') + (porConf ? pill('Por confirmar en Carga', porConf, '#fff4d6', '#8a5a00') : '');
+  }
+  if (c.entregaCarga) { const pd = pendientesPT()[it.nombre] || 0; /* [P.T.→CARGA] lo que llegó a P. terminado pero aún no se confirma */
+    return `Disponible: <b>${num(it.stock)}</b>` + (pd ? ` · <span style="color:var(--amber);font-weight:800">Por confirmar: ${num(pd)}</span>` : ''); }
   if (c.limitar) return `Disponible: <b>${num(it.stock)}</b>`;
   return `En bodega: ${num(it.stock)}${it.minimo ? ` · mín ${num(it.minimo)}` : ''}`;
 }
@@ -1126,13 +1134,13 @@ function renderStock() {
         return `<tr class="${e.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(e.ret)}</td><td class="n">${num(e.prod)}</td><td class="n">${num(e.dano)}</td><td class="n">${e.aj ? (e.aj > 0 ? '+' : '') + num(e.aj) : '0'}</td><td class="n" style="font-weight:800">${num(e.stock)}</td></tr>`; }).join('')}
       </tbody></table></div>` : '<div class="empty">Todavía no hay envases recuperados.</div>'}</div>`;
   } else {
-    const nombres = [...new Set([...S.productos.map(p => p.nombre), ...Object.keys(st.pt)])].sort();
+    const nombres = [...new Set([...S.productos.map(p => p.nombre), ...Object.keys(st.pt), ...Object.keys(pendientesPT())])].sort();
     const total = nombres.reduce((a, n) => a + (st.pt[n]?.stock || 0), 0);
     cuerpo = `<div class="kpis"><div class="kpi" style="border-color:var(--e3)"><span>Unidades en bodega de terminado</span><b>${num(total)}</b></div></div>
-      <div class="card"><h2>Producto terminado</h2><p class="hint">En bodega = terminado (lo que envió Producción) − entregado a Carga − dañado − faltante ± ajuste. Lo que ya está en Carga o en los camiones ya no cuenta aquí.</p>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Entregado a Carga</th><th class="n">Dañado</th><th class="n">Faltante</th><th class="n">Ajuste</th><th class="n">En bodega</th></tr></thead><tbody>
-      ${nombres.map(n => { const s = st.pt[n] || { term: 0, ent: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
-        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.ent)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}
+      <div class="card"><h2>Producto terminado</h2><p class="hint">Por confirmar = ya llegó pero falta que P. terminado lo confirme (aún no cuenta). En bodega = terminado (lo que envió Producción) − entregado a Carga − dañado − faltante ± ajuste. Lo que ya está en Carga o en los camiones ya no cuenta aquí.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Entregado a Carga</th><th class="n">Dañado</th><th class="n">Faltante</th><th class="n">Ajuste</th><th class="n">En bodega</th><th class="n">Por confirmar</th></tr></thead><tbody>
+      ${nombres.map(n => { const pdt = pendientesPT()[n] || 0; const s = st.pt[n] || { term: 0, ent: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
+        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.ent)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td><td class="n" style="color:var(--amber);font-weight:800">${pdt ? num(pdt) : '—'}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
   }
   return `<div class="card"><h2>Stock actual</h2><p class="hint">Se calcula en vivo con todos los movimientos no anulados.</p>${seg}</div>${cuerpo}`;
@@ -1464,6 +1472,16 @@ function htmlEnviosPTProduccion() {
    P. terminado entrega producto a Carga (etapa ENTREGA_CARGA, entregaCarga.estado = 'PENDIENTE'). El producto sale del
    stock de P. terminado al entregar. Carga confirma lo que recibió (recibido / dañado / faltante); solo lo RECIBIDO
    entra al stock de Carga y solo ese stock se puede cargar a los camiones. */
+/* Producto que ya llegó a P. terminado pero espera su confirmación (de Producción y directo desde Recepción). No cuenta en el stock hasta confirmar. */
+function pendientesPT() {
+  const r = {};
+  for (const m of S.movs) {
+    if (m.anulado) continue;
+    const pend = (m.etapa === 'PRODUCIDO' && m.envioPT?.estado === 'PENDIENTE') || (m.entrega?.destino === 'TERMINADO' && m.entrega.estado === 'PENDIENTE_TERMINADO');
+    if (pend) for (const it of (m.items || [])) r[it.nombre] = (r[it.nombre] || 0) + (Number(it.cantidad) || 0);
+  }
+  return r;
+}
 function entregasCarga() { return S.movs.filter(m => m.etapa === 'ENTREGA_CARGA' && !m.anulado && m.entregaCarga); }
 function firmaCargaEnt() { return S.movs.filter(m => m.etapa === 'ENTREGA_CARGA').map(m => m._id + (m.entregaCarga?.estado || '') + (m.anulado ? 'x' : '')).join(','); }
 function puedeConfirmarCarga(m) { return !S.soloLectura && !m.anulado && m.etapa === 'ENTREGA_CARGA' && m.entregaCarga?.estado === 'PENDIENTE' && puede('CARGA'); }
