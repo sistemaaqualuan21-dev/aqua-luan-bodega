@@ -2032,8 +2032,52 @@ function renderCuadre() {
 /* ══════════════════════════ ADMIN ══════════════════════════ */
 function renderAdmin() {
   const a = S.modo.admin;
-  const seg = `<div class="seg">${[['USUARIOS', 'Usuarios de bodega'], ['CATALOGO', 'Catálogo de insumos'], ['RECETAS', 'Insumos de productos'], ['PROVEEDORES', 'Proveedores']].map(([v, l]) => `<button class="${a === v ? 'on' : ''}" onclick="S.modo.admin='${v}';renderMain()">${l}</button>`).join('')}</div>`;
-  return `<div class="card"><h2>Administración</h2>${seg}</div>` + (a === 'USUARIOS' ? htmlUsuarios() : a === 'RECETAS' ? htmlRecetas() : a === 'PROVEEDORES' ? htmlProveedores() : htmlCatalogo());
+  const seg = `<div class="seg">${[['USUARIOS', 'Usuarios de bodega'], ['CATALOGO', 'Catálogo de insumos'], ['RECETAS', 'Insumos de productos'], ['PROVEEDORES', 'Proveedores'], ['REINICIAR', '🗑 Encerar']].map(([v, l]) => `<button class="${a === v ? 'on' : ''}" onclick="S.modo.admin='${v}';renderMain()">${l}</button>`).join('')}</div>`;
+  return `<div class="card"><h2>Administración</h2>${seg}</div>` + (a === 'USUARIOS' ? htmlUsuarios() : a === 'RECETAS' ? htmlRecetas() : a === 'PROVEEDORES' ? htmlProveedores() : a === 'REINICIAR' ? htmlEncerar() : htmlCatalogo());
+}
+
+/* [ENCERAR] Solo administrador: borra los datos de la bodega para empezar de cero. NO toca usuarios ni productos. */
+function htmlEncerar() {
+  return `<div class="card" style="border:2px solid var(--red)"><h2 style="color:var(--red)">🗑 Encerar bodega</h2>
+    <div class="msg warn"><b>Esto NO se puede deshacer.</b> Se borran solo las <b>cantidades</b> (stock e historial). Se conservan los <b>proveedores</b>, el <b>catálogo de insumos con precios</b>, las <b>recetas</b>, los <b>usuarios</b> y los <b>productos</b>.</div>
+    <label class="item" style="gap:8px"><input type="checkbox" id="enMov" checked disabled> <span><b>Movimientos de bodega</b> (stock e historial: recepción, producción, producto terminado, carga, daños, ajustes)</span></label>
+    <label class="item" style="gap:8px"><input type="checkbox" id="enInv" checked> <span><b>Inventario del dashboard</b> (todo <code>inventarioMovimientos</code>; también deja en cero el Inventario del supervisor)</span></label>
+    <label class="lbl" style="margin-top:12px">Para confirmar escribe <b>ENCERAR</b></label>
+    <input class="in" id="enTxt" autocomplete="off" style="text-transform:uppercase" placeholder="ENCERAR">
+    <div class="actions"><button class="btn btn-main" style="background:var(--red)" id="enBtn" onclick="encerarBodega()">Borrar todo y encerar</button></div>
+    <div id="enEstado" class="hint"></div>
+  </div>`;
+}
+async function borrarColeccion(nombre, query) {
+  let total = 0;
+  for (;;) {
+    const snap = await (query || db.collection(nombre)).limit(400).get({ source: 'server' });
+    if (snap.empty) break;
+    const lote = db.batch(); snap.docs.forEach(d => lote.delete(d.ref));
+    await lote.commit(); total += snap.size;
+    const el = document.getElementById('enEstado'); if (el) el.textContent = 'Borrando ' + nombre + '… ' + total;
+  }
+  return total;
+}
+async function encerarBodega() {
+  if (!S.esAdmin) return;
+  const v = id => !!(document.getElementById(id) || {}).checked;
+  if (upper((document.getElementById('enTxt') || {}).value || '', 20) !== 'ENCERAR') { alert('Escribe ENCERAR para confirmar.'); return; }
+  if (!confirm('¿Seguro que quieres BORRAR los datos de la bodega?\n\nNo se puede deshacer.')) return;
+  if (!confirm('ÚLTIMA CONFIRMACIÓN: se borrará todo lo marcado. ¿Continuar?')) return;
+  const btn = document.getElementById('enBtn'); if (btn) btn.disabled = true;
+  try {
+    const r = {};
+    r['movimientos'] = await borrarColeccion('bodMovimientos');
+    if (v('enInv')) r['inventario del dashboard'] = await borrarColeccion('inventarioMovimientos');
+    const el = document.getElementById('enEstado'); if (el) el.textContent = '';
+    alert('✅ Bodega en cero.\n\n' + Object.entries(r).map(([k, n]) => k + ': ' + n + ' borrados').join('\n'));
+    renderMain();
+  } catch (e) {
+    console.error('encerar', e);
+    alert('❌ No se pudo borrar todo: ' + (e.code === 'permission-denied' ? 'faltan publicar las reglas nuevas de Firestore (permiso de borrar).' : e.message));
+    if (btn) btn.disabled = false;
+  }
 }
 
 /* [PROVEEDORES] Admin: ver, agregar y activar/desactivar proveedores de Recepción */
