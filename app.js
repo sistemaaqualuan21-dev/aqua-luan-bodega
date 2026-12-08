@@ -277,7 +277,7 @@ function calcularStock() {
   const I = id => (ins[id] = ins[id] || { rec: 0, prod: 0, dano: 0, perd: 0, aj: 0, stock: 0 });
   const P = n => (pt[n] = pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, aj: 0, stock: 0 });
   /* [PRODUCCIÓN→PT] Materia prima EN PRODUCCIÓN = lo que producción recibió de bodega − lo consumido según receta ± ajuste */
-  const lin = {}, L = id => (lin[id] = lin[id] || { rec: 0, cons: 0, aj: 0, stock: 0 });
+  const lin = {}, L = id => (lin[id] = lin[id] || { rec: 0, cons: 0, aj: 0, dano: 0, stock: 0 });
   for (const m of S.movs) {
     if (m.anulado) continue;
     if (m.entrega?.estado === 'CANCELADA') continue; /* [ENTREGA] envío cancelado por Recepción: no salió */
@@ -303,13 +303,13 @@ function calcularStock() {
         case 'PRODUCIDO': if (m.envioPT && m.envioPT.estado !== 'PENDIENTE') P(it.nombre).term += Number(m.envioPT.recibido?.[it.nombre]) || 0; break;
         case 'CARGA': P(it.nombre).carga += q; break;
         case 'DEVOLUCION': P(it.nombre).dev += q; break;
-        case 'DANO': if (m.area === 'INSUMOS') I(it.id).dano += q; else if (m.area === 'ENVASES') E(it.nombre).dano += q; else P(it.nombre).dano += q; break;
+        case 'DANO': if (m.area === 'INSUMOS') I(it.id).dano += q; else if (m.area === 'ENVASES') E(it.nombre).dano += q; else if (m.area === 'LINEA') L(it.id).dano += q; /* [PROD. DIARIO] */ else P(it.nombre).dano += q; break;
         case 'AJUSTE': if (m.area === 'INSUMOS') I(it.id).aj += q; else if (m.area === 'ENVASES') E(it.nombre).aj += q; else if (m.area === 'LINEA') L(it.id).aj += q; else P(it.nombre).aj += q; break;
       }
     }
     if (m.etapa === 'PRODUCIDO') for (const c of (m.consumo || [])) L(c.id).cons += Number(c.cantidad) || 0; /* [PRODUCCIÓN→PT] */
   }
-  Object.values(lin).forEach(s => s.stock = Math.round((s.rec - s.cons + s.aj) * 10000) / 10000);
+  Object.values(lin).forEach(s => s.stock = Math.round((s.rec - s.cons + s.aj - s.dano) * 10000) / 10000);
   Object.values(ins).forEach(s => s.stock = s.rec - s.prod - s.dano - s.perd + s.aj); /* [ENTREGA] − pérdida */
   Object.values(pt).forEach(s => s.stock = s.term - s.carga + s.dev - s.dano + s.aj);
   Object.values(env).forEach(s => s.stock = s.ret - s.prod - s.dano + s.aj);
@@ -560,8 +560,10 @@ function cfgDe(tab) {
       const sinTerminado = !S.esAdmin && S.roles.length > 0 && S.roles.every(r => r === 'RECEPCION');
       if (sinTerminado && S.modo.DANO === 'TERMINADO') S.modo.DANO = 'INSUMOS';
       if (S.modo.DANO === 'ENVASES') S.modo.DANO = 'INSUMOS'; /* ya no hay daños de envases vacíos */
+      const veLinea = puede('PRODUCCION'); /* [PROD. DIARIO] solo Producción y admin registran daños de la línea */
+      if (S.modo.DANO === 'LINEA' && !veLinea) S.modo.DANO = 'INSUMOS';
       const a = S.modo.DANO;
-      const opsDano = [['INSUMOS', 'Insumos'], ['TERMINADO', 'P. terminado']];
+      const opsDano = [['INSUMOS', 'Insumos'], ...(veLinea ? [['LINEA', 'Prod. Diario']] : []), ['TERMINADO', 'P. terminado']];
       return { key: 'DANO_' + a, etapa: 'DANO', area: a, limitar: true, campos: ['motivo', 'fecha', 'nota'],
         seg: { modo: 'DANO', ops: sinTerminado ? opsDano.filter(o => o[0] !== 'TERMINADO') : opsDano } };
     }
@@ -699,6 +701,7 @@ function htmlFormulario(tab) {
   if (c.etapa === 'PRODUCCION' && c.area === 'ENVASES') aviso = `<div class="msg info">Envases vacíos (devueltos de préstamos) que pasan a producción para llenarse.</div>`;
   if (c.envio) aviso = `<div class="msg info">Lo que envíes sale de la bodega de insumos y queda <b>pendiente de confirmar</b> por Producción. Si algo llega dañado, Producción lo devuelve y tú confirmas que lo recibiste.</div>`;
   else if (c.etapa === 'PRODUCCION' && c.area === 'INSUMOS' && requiereAvisoRecepcion()) aviso = `<div class="msg warn">Estás sacando insumos de la bodega de <b>Recepción</b>. Al guardar, Recepción recibirá un aviso para confirmar la salida.</div>`;
+  if (c.etapa === 'DANO' && c.area === 'LINEA') aviso = `<div class="msg info">Rotos o dañados de la <b>producción del día</b>. Se descuentan de la <b>materia prima en producción</b>, no de la bodega de insumos.</div>`;
   if (c.etapa === 'TERMINADO') aviso = `<div class="msg info">Estos son los mismos productos de la app del asesor. Esta entrada también suma al Inventario del dashboard.</div>`;
   if (avisoProd) aviso = avisoProd;
   if (c.etapa === 'AJUSTE' && c.area === 'LINEA') aviso = `<div class="msg warn">Escribe lo que contaste físicamente de materia prima que está en la línea de producción (sin usar). Lo que dejes vacío no se toca.</div>`;
@@ -1389,14 +1392,14 @@ function htmlLineaResumen(st) {
     ${arr.sort((a, b) => orden(a) - orden(b)).map(i => { const s = st.lin[i.id].stock; return `<tr class="${s < 0 ? 'low' : ''}"><td>${esc(i.nombre)}<br><small style="color:var(--muted)">${esc(i.categoria || '')}</small></td><td class="n"><b>${num(s)}</b></td></tr>`; }).join('')}</tbody></table></div>`;
 }
 function htmlStockLinea(st) {
-  const items = insumosActivos().filter(i => { const s = st.lin[i.id]; return s && (s.rec || s.cons || s.aj); });
+  const items = insumosActivos().filter(i => { const s = st.lin[i.id]; return s && (s.rec || s.cons || s.aj || s.dano); });
   const total = items.reduce((a, i) => a + (st.lin[i.id]?.stock || 0), 0);
-  const head = '<thead><tr><th>Ítem</th><th class="n">Recibido de bodega</th><th class="n">Consumido</th><th class="n">Ajuste</th><th class="n">En producción</th></tr></thead>';
+  const head = '<thead><tr><th>Ítem</th><th class="n">Recibido de bodega</th><th class="n">Consumido</th><th class="n">Dañado</th><th class="n">Ajuste</th><th class="n">En producción</th></tr></thead>';
   return `<div class="kpis"><div class="kpi" style="border-color:var(--e2)"><span>Materia prima en producción</span><b>${num(Math.round(total * 100) / 100)}</b><small>unidades sin usar en la línea</small></div></div>
-    <div class="card"><h2>Materia prima en producción</h2><p class="hint">En producción = lo que Producción recibió de bodega − lo consumido según los insumos de productos ± ajuste. Se corrige con <b>± Ajuste → En producción</b>.</p>
+    <div class="card"><h2>Materia prima en producción</h2><p class="hint">En producción = lo que Producción recibió de bodega − lo consumido según los insumos de productos − dañado (Daños → Prod. Diario) ± ajuste. Se corrige con <b>± Ajuste → En producción</b>.</p>
     ${items.length ? CATEGORIAS.map(cat => { const arr = items.filter(i => i.categoria === cat); if (!arr.length) return '';
       return `<h2 style="font-size:14px;margin:10px 0 6px">${cat} POR UNIDADES</h2><div class="tbl-wrap"><table class="tbl">${head}<tbody>${arr.map(i => { const s = st.lin[i.id];
-        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(i.nombre)}</b></td><td class="n">${num(s.rec)}</td><td class="n">${num(s.cons)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')
+        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(i.nombre)}</b></td><td class="n">${num(s.rec)}</td><td class="n">${num(s.cons)}</td><td class="n">${num(s.dano)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}</tbody></table></div>`; }).join('')
       : '<div class="empty">Todavía no hay materia prima en producción.</div>'}</div>`;
 }
 function badgePT(m) { const e = ESTADOS_PT[m.envioPT?.estado]; return e ? ` <span class="badge" style="background:${e.bg};color:${e.c}">${esc(e.t)}</span>` : ''; }
