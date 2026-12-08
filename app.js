@@ -559,8 +559,9 @@ function cfgDe(tab) {
       /* [DAÑOS-RECEPCIÓN] Quien solo tiene la etapa Recepción no registra daños de P. terminado (Insumos y Envases vacíos sí) */
       const sinTerminado = !S.esAdmin && S.roles.length > 0 && S.roles.every(r => r === 'RECEPCION');
       if (sinTerminado && S.modo.DANO === 'TERMINADO') S.modo.DANO = 'INSUMOS';
+      if (S.modo.DANO === 'ENVASES') S.modo.DANO = 'INSUMOS'; /* ya no hay daños de envases vacíos */
       const a = S.modo.DANO;
-      const opsDano = [['INSUMOS', 'Insumos'], ['TERMINADO', 'P. terminado'], ['ENVASES', 'Envases vacíos']];
+      const opsDano = [['INSUMOS', 'Insumos'], ['TERMINADO', 'P. terminado']];
       return { key: 'DANO_' + a, etapa: 'DANO', area: a, limitar: true, campos: ['motivo', 'fecha', 'nota'],
         seg: { modo: 'DANO', ops: sinTerminado ? opsDano.filter(o => o[0] !== 'TERMINADO') : opsDano } };
     }
