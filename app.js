@@ -277,7 +277,7 @@ function calcularStock() {
   const ins = {}, pt = {}, env = {}, cg = {};
   const E = n => (env[n] = env[n] || { ret: 0, prod: 0, dano: 0, aj: 0, stock: 0 });
   const I = id => (ins[id] = ins[id] || { rec: 0, prod: 0, dano: 0, perd: 0, aj: 0, stock: 0 });
-  const P = n => (pt[n] = pt[n] || { term: 0, ent: 0, dano: 0, falt: 0, aj: 0, stock: 0 });
+  const P = n => (pt[n] = pt[n] || { term: 0, ent: 0, carga: 0, dev: 0, dano: 0, falt: 0, aj: 0, stock: 0 });
   /* [P.T.→CARGA] Producto que tiene Carga = lo que recibió de P. terminado (confirmado) − cargado a camiones + devuelto */
   const C = n => (cg[n] = cg[n] || { rec: 0, carga: 0, dev: 0, stock: 0 });
   /* [PRODUCCIÓN→PT] Materia prima EN PRODUCCIÓN = lo que producción recibió de bodega − lo consumido según receta ± ajuste */
@@ -306,8 +306,9 @@ function calcularStock() {
         /* [PRODUCCIÓN→PT] Entra a la bodega de terminado solo lo que P. terminado aceptó */
         /* [CUADRE P.T.] Entra EXACTAMENTE lo que envió Producción; lo dañado y lo faltante que reportó P. terminado se descuentan aparte (el stock neto no cambia) */
         case 'PRODUCIDO': if (m.envioPT && m.envioPT.estado !== 'PENDIENTE') { const x = P(it.nombre); x.term += q; x.dano += Number(m.envioPT.danado?.[it.nombre]) || 0; x.falt += Number(m.envioPT.faltante?.[it.nombre]) || 0; } break;
-        case 'CARGA': C(it.nombre).carga += q; break;
-        case 'DEVOLUCION': C(it.nombre).dev += q; break;
+        /* Las cargas/devoluciones nuevas (area 'CARGA') usan el stock de Carga; las ANTERIORES (area 'TERMINADO') siguen descontando de P. terminado como antes */
+        case 'CARGA': if (m.area === 'CARGA') C(it.nombre).carga += q; else P(it.nombre).carga += q; break;
+        case 'DEVOLUCION': if (m.area === 'CARGA') C(it.nombre).dev += q; else P(it.nombre).dev += q; break;
         case 'ENTREGA_CARGA': P(it.nombre).ent += q; if (m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE') C(it.nombre).rec += Number(m.entregaCarga.recibido?.[it.nombre]) || 0; break; /* [P.T.→CARGA] sale de P.T. al entregar; entra a Carga al confirmar */
         case 'DANO': if (m.area === 'INSUMOS') I(it.id).dano += q; else if (m.area === 'ENVASES') E(it.nombre).dano += q; else if (m.area === 'LINEA') L(it.id).dano += q; /* [PROD. DIARIO] */ else P(it.nombre).dano += q; break;
         case 'AJUSTE': if (m.area === 'INSUMOS') I(it.id).aj += q; else if (m.area === 'ENVASES') E(it.nombre).aj += q; else if (m.area === 'LINEA') L(it.id).aj += q; else P(it.nombre).aj += q; break;
@@ -317,7 +318,7 @@ function calcularStock() {
   }
   Object.values(lin).forEach(s => s.stock = Math.round((s.rec - s.cons + s.aj - s.dano) * 10000) / 10000);
   Object.values(ins).forEach(s => s.stock = s.rec - s.prod - s.dano - s.perd + s.aj); /* [ENTREGA] − pérdida */
-  Object.values(pt).forEach(s => s.stock = s.term - s.ent - s.dano - s.falt + s.aj);
+  Object.values(pt).forEach(s => s.stock = s.term - s.ent - s.carga + s.dev - s.dano - s.falt + s.aj);
   Object.values(cg).forEach(s => s.stock = s.rec - s.carga + s.dev);
   Object.values(env).forEach(s => s.stock = s.ret - s.prod - s.dano + s.aj);
   return { ins, pt, env, lin, cg };
@@ -820,7 +821,7 @@ function pintarResumen() {
   const vals = Object.values(f.qty).filter(v => v !== undefined && (c.conteo || v > 0));
   el.innerHTML = c.conteo ? `<b>${vals.length}</b> ítem(s) contados` : `<b>${num(vals.reduce((a, b) => a + b, 0))}</b> unidades · ${vals.length} ítem(s)`;
   const b = $('#btnRevisar'); if (b) b.disabled = vals.length === 0;
-  const cp = $('#consumoProd'); if (cp && c.produce) cp.innerHTML = htmlConsumo(consumoDe(f.qty), calcularStock(), true); /* [PRODUCCIÓN→PT] */
+  const cp = $('#consumoProd'); if (cp && c.produce) cp.innerHTML = htmlConsumo(consumoDe(f.qty), calcularStock(), true, f.qty); /* [PRODUCCIÓN→PT] */
 }
 
 /* Handlers del formulario (globales, usados desde el HTML) */
@@ -996,7 +997,7 @@ function revisar(tab) {
   const sacaSolo = !c.envio && c.etapa === 'PRODUCCION' && c.area === 'INSUMOS' && requiereAvisoRecepcion();
   if (sacaSolo) avisoDev += `<div class="msg warn"><b>¿Está seguro que va a sacar estos productos de la bodega de Recepción?</b><br>Recepción recibirá un aviso para confirmar esta salida.</div>`;
   if (c.envio) avisoDev += `<div class="msg info">Producción deberá confirmar producto por producto lo que recibe. Quedará <b>pendiente</b> hasta entonces.</div>`;
-  if (c.produce) avisoDev += htmlConsumo(consumoDe(f.qty), st, false) + `<div class="msg info">Quedará <b>pendiente</b> hasta que Producto terminado confirme lo que recibe.</div>`; /* [PRODUCCIÓN→PT] */
+  if (c.produce) avisoDev += htmlConsumo(consumoDe(f.qty), st, false, f.qty) + `<div class="msg info">Quedará <b>pendiente</b> hasta que Producto terminado confirme lo que recibe.</div>`; /* [PRODUCCIÓN→PT] */
   const txtBoton = sacaSolo ? 'Sí, sacar y avisar a Recepción' : c.envio ? 'Enviar a producción' : c.produce ? 'Enviar a P. terminado' : 'Confirmar y guardar';
   openModal(`
     <h3>${tituloEnvio ? tituloEnvio : esc(e.n) + ' · ' + esc(e.titulo)}${c.etapa === 'DANO' || c.etapa === 'AJUSTE' || (c.etapa === 'PRODUCCION' && c.area === 'ENVASES') ? ' — ' + nombreArea(c.area) : ''}</h3>
@@ -1139,8 +1140,8 @@ function renderStock() {
     cuerpo = `<div class="kpis"><div class="kpi" style="border-color:var(--e3)"><span>Unidades en bodega de terminado</span><b>${num(total)}</b></div></div>
       <div class="card"><h2>Producto terminado</h2><p class="hint">Por confirmar = ya llegó pero falta que P. terminado lo confirme (aún no cuenta). En bodega = terminado (lo que envió Producción) − entregado a Carga − dañado − faltante ± ajuste. Lo que ya está en Carga o en los camiones ya no cuenta aquí.</p>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Entregado a Carga</th><th class="n">Dañado</th><th class="n">Faltante</th><th class="n">Ajuste</th><th class="n">En bodega</th><th class="n">Por confirmar</th></tr></thead><tbody>
-      ${nombres.map(n => { const pdt = pendientesPT()[n] || 0; const s = st.pt[n] || { term: 0, ent: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
-        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.ent)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td><td class="n" style="color:var(--amber);font-weight:800">${pdt ? num(pdt) : '—'}</td></tr>`; }).join('')}
+      ${nombres.map(n => { const pdt = pendientesPT()[n] || 0; const s = st.pt[n] || { term: 0, ent: 0, carga: 0, dev: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
+        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.ent + s.carga - s.dev)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td><td class="n" style="color:var(--amber);font-weight:800">${pdt ? num(pdt) : '—'}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
   }
   return `<div class="card"><h2>Stock actual</h2><p class="hint">Se calcula en vivo con todos los movimientos no anulados.</p>${seg}</div>${cuerpo}`;
@@ -1409,6 +1410,17 @@ const ESTADOS_PT = {
 };
 let _ptAbierto = null;
 function recetaDe(nombre) { return S.recetas[nombre] || []; }
+/* [DETALLE] Por cada producto que se envía: cuánto gasta de cada insumo según su receta, y el total por categoría */
+function detalleProductos(qty) {
+  const filas = Object.entries(qty || {}).filter(([n, q]) => q > 0 && recetaDe(n).length).map(([n, q]) =>
+    `<div style="padding:8px 0;border-top:1px solid var(--line)"><b>${esc(n)}</b> × ${num(q)}<div style="margin-top:4px">${recetaDe(n).map(r => { const i = S.insumos.find(x => x.id === r.id) || { nombre: r.id, categoria: '' };
+      return `<span class="chip">${esc((i.categoria || '').slice(0, 3))} · ${esc(i.nombre)}: ${num(Math.round(q * (Number(r.cantidad) || 0) * 10000) / 10000)}</span>`; }).join('')}</div></div>`).join('');
+  if (!filas) return '';
+  const cons = consumoDe(qty), porCat = {};
+  for (const [id, c] of Object.entries(cons)) { const i = S.insumos.find(x => x.id === id) || {}; const k = i.categoria || 'OTROS'; porCat[k] = (porCat[k] || 0) + c; }
+  return `<div style="margin-top:10px"><div style="font-size:12px;font-weight:800;color:var(--muted)">DETALLE POR PRODUCTO</div>${filas}
+    <div class="msg info" style="margin-top:8px">Total por categoría: ${Object.entries(porCat).map(([k, v]) => `<b>${esc(k)}</b> ${num(v)}`).join(' · ')}</div></div>`;
+}
 function consumoDe(qty) {
   const c = {};
   for (const [prod, q] of Object.entries(qty || {})) {
@@ -1418,13 +1430,15 @@ function consumoDe(qty) {
   for (const k in c) c[k] = Math.round(c[k] * 10000) / 10000;
   return c;
 }
-function htmlConsumo(cons, st, enVivo) {
+function htmlConsumo(cons, st, enVivo, qty) {
   const ids = Object.keys(cons);
   const fila = id => { const i = S.insumos.find(x => x.id === id) || { nombre: id, categoria: '' }, disp = st.lin[id]?.stock || 0, queda = Math.round((disp - cons[id]) * 10000) / 10000;
     return `<tr class="${queda < 0 ? 'low' : ''}"><td>${esc(i.nombre)}<br><small style="color:var(--muted)">${esc(i.categoria || '')}</small></td><td class="n">${num(disp)}</td><td class="n"><b>${num(cons[id])}</b></td><td class="n" style="font-weight:800;color:${queda < 0 ? 'var(--red)' : 'var(--ok)'}">${num(queda)}</td></tr>`; };
   const orden = id => { const i = S.insumos.find(x => x.id === id) || {}; return CATEGORIAS.indexOf(i.categoria) * 1000 + (i.orden ?? 999); };
   const tabla = ids.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Materia prima</th><th class="n">En producción</th><th class="n">Se consume</th><th class="n">Queda</th></tr></thead>
-    <tbody>${ids.sort((a, b) => orden(a) - orden(b)).map(fila).join('')}</tbody></table></div>` : (enVivo ? htmlLineaResumen(st) : '<div class="empty">Escribe las unidades producidas para ver la materia prima que se consume.</div>'); /* [ALCANZA] */
+    <tbody>${ids.sort((a, b) => orden(a) - orden(b)).map(fila).join('')}</tbody>
+    <tfoot><tr class="tot"><td><b>TOTAL</b></td><td></td><td class="n"><b>${num(ids.reduce((a, id) => a + cons[id], 0))}</b></td><td></td></tr></tfoot></table></div>
+    ${detalleProductos(qty)}` : (enVivo ? htmlLineaResumen(st) : '<div class="empty">Escribe las unidades producidas para ver la materia prima que se consume.</div>'); /* [ALCANZA] */
   const falta = ids.some(id => cons[id] > (st.lin[id]?.stock || 0));
   return `${enVivo ? '<h2>Materia prima que se consume</h2><p class="hint">Calculado con los insumos de cada producto. “En producción” es lo que bodega te envió y aún no se ha usado.</p>' : '<h2 style="margin-top:10px;font-size:14px">Materia prima que se consume</h2>'}
     ${tabla}${falta ? '<div class="msg err">No alcanza la materia prima en producción para lo que escribiste. Revisa las cantidades o pide a Recepción que te envíe más.</div>' : ''}`;
