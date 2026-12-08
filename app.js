@@ -541,7 +541,7 @@ function cfgDe(tab) {
       return { key: 'RECEPCION', etapa: 'RECEPCION', area: 'INSUMOS', limitar: false, factura: true, campos: ['proveedor', 'documento', 'fecha', 'nota'], seg: segR };
     }
     case 'PRODUCCION': {
-      const segP = { modo: 'PRODUCCION', ops: [['INSUMOS', 'Insumos'], ['ENVASES', 'Envases vacíos'], ['PRODUCIR', '➜ Enviar a P. terminado']] };
+      const segP = { modo: 'PRODUCCION', ops: [['INSUMOS', 'Insumos'], ['PRODUCIR', '➜ Enviar a P. terminado']] };
       /* [PRODUCCIÓN→PT] Producción registra lo fabricado; la materia prima se descuenta sola según la receta */
       if (S.modo.PRODUCCION === 'PRODUCIR') return { key: 'PRODUCIR', etapa: 'PRODUCIDO', area: 'TERMINADO', limitar: false, produce: true, campos: ['fecha', 'nota'], seg: segP };
       const env = S.modo.PRODUCCION === 'ENVASES';
