@@ -84,9 +84,15 @@ const CATALOGO_INICIAL = {
               'SELLO PREMIUM', 'ETIQUETA PREMIUM', 'ETIQUETA GALON 5 LITRO', 'ROLLOS DE EMPAQUE']
 };
 /* [AUTORIZACIÓN] Cuando Producción saca sin Recepción, debe indicar quién autoriza y por qué */
-const AUTORIZA_OPCIONES = ['DUEÑO', 'ADMINISTRADOR', 'OTRO'];
+const AUTORIZA_OPCIONES = ['RECEPCIÓN', 'ADMINISTRADOR', 'DUEÑO'];
+const AUTORIZA_CON_NOMBRE = ['ADMINISTRADOR', 'DUEÑO']; /* estos dos piden escribir el nombre */
 const MOTIVOS_SALIDA = ['RECEPCIÓN AUSENTE', 'URGENCIA DE PRODUCCIÓN', 'FUERA DE HORARIO', 'OTRO'];
-function valorAutoriza(f) { return f.campos.autoriza === 'OTRO' ? upper(f.campos.autorizaOtro, 60) : (f.campos.autoriza || ''); }
+function valorAutoriza(f) {
+  const a = f.campos.autoriza;
+  if (a === 'RECEPCIÓN') return 'RECEPCIÓN';
+  if (AUTORIZA_CON_NOMBRE.includes(a)) { const n = upper(f.campos.autorizaOtro, 60); return n ? a + ' - ' + n : ''; } /* vacío si falta el nombre */
+  return '';
+}
 function valorMotivoSalida(f) { return f.campos.motivoSalida === 'OTRO' ? upper(f.campos.motivoSalidaOtro, 120) : (f.campos.motivoSalida || ''); }
 const MOTIVOS_DANO = ['ROTO', 'DAÑADO', 'DERRAMADO', 'MAL SELLADO', 'CONTAMINADO', 'OTRO'];
 
@@ -666,11 +672,13 @@ function campoHTML(c, f, campo) {
         <option value="">— Selecciona el asesor —</option>${S.asesores.map(r => `<option value="${esc(r)}" ${r === v ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
         ${S.asesores.length ? '' : '<div class="msg warn">No se pudo cargar la lista de asesores.</div>'}</div>`;
     case 'autoriza': case 'motivoSalida': {
-      const ops = campo === 'autoriza' ? AUTORIZA_OPCIONES : MOTIVOS_SALIDA, otro = campo + 'Otro';
-      return `<div><label class="lbl">${campo === 'autoriza' ? 'Autorizado por *' : 'Motivo de la salida *'}</label>
-        <select class="in" onchange="setCampo('${c.key}','${campo}',this.value);this.nextElementSibling.style.display=this.value==='OTRO'?'':'none'">
-          <option value="">— Selecciona —</option>${ops.map(o => `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${esc(o === 'OTRO' ? 'OTRO (escribir)' : o)}</option>`).join('')}</select>
-        <input class="in" style="margin-top:6px;text-transform:uppercase;${v === 'OTRO' ? '' : 'display:none'}" value="${esc(f.campos[otro] || '')}" placeholder="${campo === 'autoriza' ? 'Nombre de quien autoriza' : 'Escribe el motivo'}" oninput="setCampo('${c.key}','${otro}',this.value)"></div>`;
+      const esAut = campo === 'autoriza';
+      const ops = esAut ? AUTORIZA_OPCIONES : MOTIVOS_SALIDA, otro = campo + 'Otro';
+      const pideTexto = x => esAut ? AUTORIZA_CON_NOMBRE.includes(x) : x === 'OTRO'; /* Administrador / Dueño: escribir el nombre */
+      return `<div><label class="lbl">${esAut ? 'Autorizado por *' : 'Motivo de la salida *'}</label>
+        <select class="in" onchange="setCampo('${c.key}','${campo}',this.value);this.nextElementSibling.style.display=${esAut ? "(this.value==='ADMINISTRADOR'||this.value==='DUEÑO')" : "this.value==='OTRO'"}?'':'none'">
+          <option value="">— Selecciona —</option>${ops.map(o => `<option value="${esc(o)}" ${o === v ? 'selected' : ''}>${esc(esAut && pideTexto(o) ? o + ' (escribir el nombre)' : o === 'OTRO' ? 'OTRO (escribir)' : o)}</option>`).join('')}</select>
+        <input class="in" style="margin-top:6px;text-transform:uppercase;${pideTexto(v) ? '' : 'display:none'}" value="${esc(f.campos[otro] || '')}" placeholder="${esAut ? 'Nombre del administrador o del dueño' : 'Escribe el motivo'}" oninput="setCampo('${c.key}','${otro}',this.value)"></div>`;
     }
     case 'directoPT': return `<div style="grid-column:1/-1"><label style="display:flex;gap:10px;align-items:flex-start;padding:10px;border:2px solid var(--line);border-radius:10px;cursor:pointer"><input type="checkbox" style="width:22px;height:22px;flex:none" ${f.campos.directoPT ? 'checked' : ''} onchange="setCampo('${c.key}','directoPT',this.checked)"><span><b>➜ Va directo a Producto terminado</b><br><span class="hint">Márcalo solo si es producto ya listo (pacas, galón…). Cuando Recepción confirme, entra a P. terminado y NO a "En producción".</span></span></label></div>`;
     case 'motivo': return `<div><label class="lbl">Motivo</label><select class="in" onchange="setCampo('${c.key}','motivo',this.value)">
@@ -912,7 +920,7 @@ function revisar(tab) {
     if (rep) errores.push(`La guía / factura N° ${upper(f.campos.documento)} ya está ingresada (proveedor ${pv}, fecha ${fmtFecha(rep.fecha)}). No se puede registrar dos veces.`);
   }
   if (c.campos.includes('asesor') && !f.campos.asesor) errores.push('Selecciona el asesor.');
-  if (c.campos.includes('autoriza') && !valorAutoriza(f)) errores.push('Falta quién autoriza la salida. Recepción no está; indica quién te autorizó.');
+  if (c.campos.includes('autoriza') && !valorAutoriza(f)) errores.push('Falta quién autoriza la salida: elige Recepción, o Administrador / Dueño y escribe su nombre.');
   if (c.campos.includes('motivoSalida') && !valorMotivoSalida(f)) errores.push('Falta el motivo de la salida.');
   if (c.limitar) elegidos.filter(it => f.qty[it.id] > it.stock).forEach(it =>
     errores.push(`${it.categoria ? it.categoria + ' · ' : ''}${it.nombre}: pides ${num(f.qty[it.id])} pero solo hay ${num(it.stock)}.`));
