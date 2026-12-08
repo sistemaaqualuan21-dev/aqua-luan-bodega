@@ -378,10 +378,13 @@ function renderFacturacion() {
   const editables = S.factEdit || (S.factEdit = {});
   const tarjeta = (m, edit) => {
     const f = m.factura || {};
+    /* [PRECIO AUTOMÁTICO] Si la línea aún no tiene precio, se toma el que el admin guardó en el catálogo (se puede cambiar) */
+    const precioCat = i => Number((S.insumos.find(x => x.id === i.id) || {}).precio) || 0;
+    const precioIni = i => i.precioUnitario > 0 ? i.precioUnitario : (precioCat(i) > 0 ? precioCat(i) : '');
     const filas = (m.items || []).map((i, k) => `<div class="item" data-k="${k}" style="flex-wrap:wrap">
         <div class="nm">${esc(i.nombre)}${i.categoria ? `<small>${esc(i.categoria)}</small>` : ''}</div>
         <div class="qty" style="min-width:90px;justify-content:flex-end"><b style="font-size:16px">${num(i.cantidad)}</b>&nbsp;<small style="color:var(--muted)">unid.</small></div>
-        <div class="pr"><label>Precio por unidad $</label><input type="number" inputmode="decimal" min="0" step="any" data-f="precio" data-q="${Number(i.cantidad) || 0}" placeholder="0.00" value="${i.precioUnitario > 0 ? i.precioUnitario : ''}" oninput="calcFactura('${esc(m._id)}')"><small data-f="pu" style="color:var(--muted);font-weight:700;margin-left:6px"></small></div></div>`).join('');
+        <div class="pr"><label>Precio por unidad $</label><input type="number" inputmode="decimal" min="0" step="any" data-f="precio" data-q="${Number(i.cantidad) || 0}" placeholder="0.00" value="${precioIni(i)}" oninput="calcFactura('${esc(m._id)}')"><small data-f="pu" style="color:var(--muted);font-weight:700;margin-left:6px">${precioIni(i) !== '' && Number(i.cantidad) > 0 ? '→ Línea $' + r2(precioIni(i) * Number(i.cantidad)).toFixed(2) : ''}</small>${!(i.precioUnitario > 0) && precioCat(i) > 0 ? '<small style="color:var(--e1);font-weight:700;margin-left:6px">precio del catálogo</small>' : ''}</div></div>`).join('');
     return `<div class="mov" id="fac_${esc(m._id)}">
       <div class="mov-top"><span class="badge" style="background:var(--e1bg);color:var(--e1)">${edit ? 'Corrigiendo' : 'Pendiente de factura'}</span><span class="when">${fmtFecha(m.fecha)} ${fmtHora(msDe(m))}</span></div>
       <div class="mov-meta">Proveedor: <b>${esc(m.proveedor || '-')}</b>${m.documento ? ' · Doc: <b>' + esc(m.documento) + '</b>' : ''} · Recibió: <b>${esc(m.creadoPorNombre || '-')}</b> · ${num(m.totalUnidades)} unidades${m.nota ? ' · Obs.: ' + esc(m.nota) : ''}</div>
@@ -2117,16 +2120,18 @@ function htmlCatalogo() {
       <div><label class="lbl">Categoría</label><select class="in" id="niCat">${CATEGORIAS.map(c => `<option>${c}</option>`).join('')}</select></div>
       <div><label class="lbl">Nombre</label><input class="in" id="niNombre" style="text-transform:uppercase"></div>
       <div><label class="lbl">Stock mínimo (alerta)</label><input class="in" id="niMin" type="number" min="0" inputmode="numeric" placeholder="0 = sin alerta"></div>
+      <div><label class="lbl">Precio por unidad $ (sin IVA)</label><input class="in" id="niPrecio" type="number" min="0" step="any" inputmode="decimal" placeholder="0.00"></div>
     </div>
     <div class="actions"><button class="btn btn-main" onclick="agregarInsumo()">Agregar</button></div>
   </div>
   <div class="card"><h2>Insumos (${lista.length})</h2>
-    <p class="hint">Cambiar el nombre no afecta el stock ni el historial. Desactivar lo oculta de los formularios.</p>
+    <p class="hint">Cambiar el nombre no afecta el stock ni el historial. Desactivar lo oculta de los formularios. El <b>precio por unidad</b> (sin IVA) que guardes aquí se llena solo en Facturación; cambiarlo no modifica facturas ya completadas.</p>
     ${lista.length ? CATEGORIAS.map(cat => { const arr = lista.filter(i => i.categoria === cat); if (!arr.length) return '';
       return `<div class="cat"><div class="cat-title"><span>${cat}</span><span>${arr.length}</span></div>${arr.map(i => `
         <div class="item" id="ins_${esc(i.id)}" style="flex-wrap:wrap">
           <input class="in" data-f="nombre" style="flex:2;min-width:150px;text-transform:uppercase;padding:8px" value="${esc(i.nombre)}">
           <input class="in" data-f="minimo" type="number" min="0" style="width:90px;padding:8px" value="${Number(i.minimo) || ''}" placeholder="mín.">
+          <input class="in" data-f="precio" type="number" min="0" step="any" inputmode="decimal" style="width:100px;padding:8px" value="${Number(i.precio) > 0 ? Number(i.precio) : ''}" placeholder="$ unidad" title="Precio por unidad (sin IVA)">
           <label style="font-size:12px;font-weight:700;display:flex;gap:4px;align-items:center"><input type="checkbox" data-f="activo" ${i.activo !== false ? 'checked' : ''}> Activo</label>
           <button class="btn btn-navy btn-sm" onclick="guardarInsumo('${esc(i.id)}')">Guardar</button>
         </div>`).join('')}</div>`; }).join('') : '<div class="empty">Sin insumos.</div>'}
@@ -2145,13 +2150,14 @@ async function cargarCatalogoInicial() {
 }
 async function agregarInsumo() {
   const cat = $('#niCat').value, nombre = upper($('#niNombre').value, 60), minimo = Math.max(0, parseInt($('#niMin').value) || 0);
+  const precio = Math.max(0, Math.round((Number(String($('#niPrecio').value).replace(',', '.')) || 0) * 1e6) / 1e6);
   if (!nombre) return alert('Escribe el nombre.');
   const id = cat + '__' + slug(nombre);
   if (S.insumos.some(i => i.id === id || (i.categoria === cat && i.nombre === nombre))) return alert('Ese insumo ya existe en ' + cat + '.');
   const orden = S.insumos.filter(i => i.categoria === cat).reduce((m, i) => Math.max(m, i.orden ?? 0), 0) + 1;
   try {
-    await db.collection('bodInsumos').doc(id).set({ nombre, categoria: cat, orden, minimo, activo: true, creadoPor: S.user.uid, creadoEn: TS() });
-    toast('Insumo agregado'); $('#niNombre').value = ''; $('#niMin').value = '';
+    await db.collection('bodInsumos').doc(id).set({ nombre, categoria: cat, orden, minimo, precio, activo: true, creadoPor: S.user.uid, creadoEn: TS() });
+    toast('Insumo agregado'); $('#niNombre').value = ''; $('#niMin').value = ''; $('#niPrecio').value = '';
   } catch (e) { alert('❌ ' + e.message); }
 }
 async function guardarInsumo(id) {
@@ -2161,6 +2167,7 @@ async function guardarInsumo(id) {
   try {
     await db.collection('bodInsumos').doc(id).update({
       nombre, minimo: Math.max(0, parseInt(box.querySelector('[data-f=minimo]').value) || 0),
+      precio: Math.max(0, Math.round((Number(String(box.querySelector('[data-f=precio]').value).replace(',', '.')) || 0) * 1e6) / 1e6),
       activo: box.querySelector('[data-f=activo]').checked
     });
     toast('Insumo actualizado');
