@@ -450,6 +450,9 @@ function guardarFactura(id) {
   if (!d.okTot) return alert('Escribe el total de la factura.');
   const valIva = r2(d.sub * d.iva / 100), esperado = r2(d.sub + valIva), dif = r2(d.tot - esperado);
   if (Math.abs(dif) > 0.02 && !confirm(`El total escrito (${money(d.tot)}) no cuadra con subtotal + IVA (${money(esperado)}). Diferencia: ${money(dif)}.\n\n¿Guardar de todas formas?`)) return;
+  /* [CONFIRMAR AL GUARDAR] 1.º pregunta si está seguro; 2.º pide revisar que el valor coincida con la factura del proveedor */
+  if (!confirm('¿Está seguro que desea guardar?')) return;
+  if (!confirm(`Revise que el valor total (${money(d.tot)}) coincida con el valor que está en la factura del proveedor.\n\nSi coincide, pulse Aceptar para guardar.`)) return;
   const items = (m.items || []).map((i, k) => {
     const x = d.precios[k], pu = Math.round(x.n * 1e6) / 1e6, sub = x.linea, iv = r2(sub * d.iva / 100); /* precio por unidad × cantidad */
     return { ...i, precioUnitario: pu, ivaPct: d.iva, iva: iv, total: r2(sub + iv) };
