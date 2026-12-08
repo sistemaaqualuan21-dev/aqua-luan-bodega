@@ -387,7 +387,11 @@ function renderFacturacion() {
         <div class="pr"><label>Precio por unidad $</label><input type="number" inputmode="decimal" min="0" step="any" data-f="precio" data-q="${Number(i.cantidad) || 0}" placeholder="0.00" value="${precioIni(i)}" oninput="calcFactura('${esc(m._id)}')"><small data-f="pu" style="color:var(--muted);font-weight:700;margin-left:6px">${precioIni(i) !== '' && Number(i.cantidad) > 0 ? '→ Línea $' + r2(precioIni(i) * Number(i.cantidad)).toFixed(2) : ''}</small>${!(i.precioUnitario > 0) && precioCat(i) > 0 ? '<small style="color:var(--e1);font-weight:700;margin-left:6px">precio del catálogo</small>' : ''}</div></div>`).join('');
     return `<div class="mov" id="fac_${esc(m._id)}">
       <div class="mov-top"><span class="badge" style="background:var(--e1bg);color:var(--e1)">${edit ? 'Corrigiendo' : 'Pendiente de factura'}</span><span class="when">${fmtFecha(m.fecha)} ${fmtHora(msDe(m))}</span></div>
-      <div class="mov-meta">Proveedor: <b>${esc(m.proveedor || '-')}</b>${m.documento ? ' · Doc: <b>' + esc(m.documento) + '</b>' : ''} · Recibió: <b>${esc(m.creadoPorNombre || '-')}</b> · ${num(m.totalUnidades)} unidades${m.nota ? ' · Obs.: ' + esc(m.nota) : ''}</div>
+      <div class="mov-meta">Recibió: <b>${esc(m.creadoPorNombre || '-')}</b> · ${num(m.totalUnidades)} unidades${m.nota ? ' · Obs.: ' + esc(m.nota) : ''}</div>
+      <div class="grid2" style="margin:8px 0">
+        <div><label class="lbl">Proveedor * (confirma o corrige)</label><input class="in" style="text-transform:uppercase" data-f="prov" list="provDL" value="${esc(m.proveedor || '')}" placeholder="Proveedor"></div>
+        <div><label class="lbl">Guía / factura N° * (confirma o corrige)</label><input class="in" style="text-transform:uppercase" data-f="doc" value="${esc(m.documento || '')}" placeholder="Obligatorio"></div>
+      </div>
       <div style="margin:8px 0">${filas}</div>
       <label style="display:flex;gap:8px;align-items:center;font-size:13px;font-weight:700;margin:8px 0"><input type="checkbox" data-f="conf" ${edit ? 'checked' : ''} onchange="calcFactura('${esc(m._id)}')"> Confirmo que las cantidades coinciden con la factura</label>
       <div class="grid2">
@@ -404,7 +408,7 @@ function renderFacturacion() {
       <div class="actions"><button class="btn btn-out btn-sm" onclick="S.factEdit['${esc(m._id)}']=true;renderMain()">Corregir</button></div></div>`; };
   /* [PRECIO AUTOMÁTICO] Con los precios del catálogo ya escritos, recalcula líneas y comparación apenas se pinta la pantalla */
   setTimeout(() => pend.concat(hechas.filter(m => editables[m._id])).forEach(m => { try { calcFactura(m._id); } catch (e) {} }), 0);
-  return `<div class="card"><h2>$ Facturación</h2>
+  return `<datalist id="provDL">${listaProveedores().map(n => `<option value="${esc(n)}">`).join('')}</datalist><div class="card"><h2>$ Facturación</h2>
       <p class="hint">Recepción registra solo las <b>cantidades</b>. Aquí Oficina las <b>confirma</b> contra la factura del proveedor y escribe el <b>precio por unidad</b> de cada producto (sin IVA) y el <b>VALOR TOTAL</b> de la factura. El IVA es <b>15 %</b> fijo y el sistema calcula el resto con las unidades que ingresó Recepción. Las cantidades no se pueden cambiar desde aquí.</p></div>
     <div class="card"><h2>Por completar (${pend.length})</h2>
       ${pend.length ? pend.map(m => tarjeta(m, false)).join('') : '<div class="empty">No hay facturas pendientes. ✓</div>'}</div>
@@ -446,20 +450,27 @@ function guardarFactura(id) {
   const m = S.movs.find(x => x._id === id), d = leerFactura(id); if (!m || !d) return;
   if (!puede('FACTURACION')) return alert('Tu usuario no tiene la etapa Facturación.');
   if (!d.conf) return alert('Marca la casilla para confirmar que las cantidades coinciden con la factura.');
+  const prov = upper(d.box.querySelector('[data-f=prov]').value, 80), docNum = upper(d.box.querySelector('[data-f=doc]').value, 40);
+  if (!prov) return alert('OBLIGATORIO: confirma el proveedor.');
+  if (!docNum) return alert('OBLIGATORIO: escribe la guía o el número de factura.');
+  const normDoc = x => upper(x).replace(/[^A-Z0-9]/g, '');
+  const repetida = S.movs.find(x => x._id !== id && !x.anulado && x.etapa === 'RECEPCION' && x.documento && normDoc(x.documento) === normDoc(docNum) && upper(x.proveedor) === prov);
+  if (repetida) return alert(`La guía / factura N° ${docNum} ya está ingresada (proveedor ${prov}, fecha ${fmtFecha(repetida.fecha)}). No se puede registrar dos veces.`);
   if (!d.okPrecios) return alert('Escribe el precio por unidad de todos los productos.');
   if (!d.okTot) return alert('Escribe el total de la factura.');
   const valIva = r2(d.sub * d.iva / 100), esperado = r2(d.sub + valIva), dif = r2(d.tot - esperado);
   if (Math.abs(dif) > 0.02 && !confirm(`El total escrito (${money(d.tot)}) no cuadra con subtotal + IVA (${money(esperado)}). Diferencia: ${money(dif)}.\n\n¿Guardar de todas formas?`)) return;
   /* [CONFIRMAR AL GUARDAR] 1.º pregunta si está seguro; 2.º pide revisar que el valor coincida con la factura del proveedor */
   if (!confirm('¿Está seguro que desea guardar?')) return;
-  if (!confirm(`Revise que el valor total (${money(d.tot)}) coincida con el valor que está en la factura del proveedor.\n\nSi coincide, pulse Aceptar para guardar.`)) return;
+  if (!confirm(`Revise que coincida con la factura del proveedor:\n\nProveedor: ${prov}\nGuía / factura N°: ${docNum}\nValor total: ${money(d.tot)}\n\nSi coincide, pulse Aceptar para guardar.`)) return;
   const items = (m.items || []).map((i, k) => {
     const x = d.precios[k], pu = Math.round(x.n * 1e6) / 1e6, sub = x.linea, iv = r2(sub * d.iva / 100); /* precio por unidad × cantidad */
     return { ...i, precioUnitario: pu, ivaPct: d.iva, iva: iv, total: r2(sub + iv) };
   });
   db.collection('bodMovimientos').doc(id).update({
-    items, valorTotal: d.tot,
-    factura: { estado: 'COMPLETADA', cantidadesConfirmadas: true, subtotal: d.sub, ivaPct: d.iva, iva: valIva, totalFactura: d.tot, totalCalculado: esperado, diferencia: dif,
+    items, valorTotal: d.tot, proveedor: prov, documento: docNum,
+    factura: { estado: 'COMPLETADA', cantidadesConfirmadas: true,
+      ...((prov !== upper(m.proveedor) || docNum !== upper(m.documento)) ? { datosRecepcion: { proveedor: m.proveedor || '', documento: m.documento || '' } } : {}), subtotal: d.sub, ivaPct: d.iva, iva: valIva, totalFactura: d.tot, totalCalculado: esperado, diferencia: dif,
       completadoPor: S.user.uid, completadoPorNombre: S.nombre, completadoEn: TS(), completadoLocal: Date.now() }
   }).then(() => toast('Factura completada'))
     .catch(e => alert('❌ No se pudo guardar: ' + (e.code === 'permission-denied' ? 'faltan publicar las reglas de Firestore para Facturación.' : e.message)));
@@ -649,7 +660,7 @@ function campoHTML(c, f, campo) {
             onfocus="provAbrir('${c.key}',this)" oninput="provFiltrar('${c.key}',this.value)" onkeydown="provTecla(event,'${c.key}',this)" onblur="provCerrar('${c.key}')">
           <div class="provlista" id="provLista" style="display:none"></div>`}</div>`;
     }
-    case 'documento': return `<div><label class="lbl">Guía / factura N°</label><input class="in" style="text-transform:uppercase" value="${esc(v)}" placeholder="Opcional" ${on}></div>`;
+    case 'documento': return `<div><label class="lbl">Guía / factura N° *</label><input class="in" style="text-transform:uppercase" value="${esc(v)}" placeholder="Obligatorio" ${on}></div>`;
     case 'nota': return `<div style="grid-column:1/-1"><label class="lbl">Observación</label><textarea class="in" style="text-transform:uppercase" placeholder="Lote, turno, placa del camión, novedad…" ${on}>${esc(v)}</textarea></div>`;
     case 'asesor': return `<div><label class="lbl">Asesor / ruta *</label><select class="in" onchange="setCampo('${c.key}','asesor',this.value)">
         <option value="">— Selecciona el asesor —</option>${S.asesores.map(r => `<option value="${esc(r)}" ${r === v ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select>
@@ -892,6 +903,8 @@ function revisar(tab) {
   if (!f.campos.fecha) errores.push('Falta la fecha.');
   if (f.campos.fecha > hoy()) errores.push('La fecha no puede ser futura.');
   if (c.campos.includes('proveedor') && !upper(f.campos.proveedor)) errores.push('Selecciona el proveedor.');
+  /* [OBLIGATORIO] Recepción debe escribir la guía / factura N° */
+  if (c.campos.includes('proveedor') && c.campos.includes('documento') && !upper(f.campos.documento)) errores.push('OBLIGATORIO: escribe la guía o el número de factura del proveedor.');
   /* [DUPLICADOS] La misma guía / factura N° del mismo proveedor no se puede registrar dos veces (se ignoran las anuladas) */
   if (c.campos.includes('proveedor') && c.campos.includes('documento') && upper(f.campos.documento)) {
     const normDoc = x => upper(x).replace(/[^A-Z0-9]/g, ''), dn = normDoc(f.campos.documento), pv = upper(f.campos.proveedor);
