@@ -402,6 +402,8 @@ function renderFacturacion() {
       <div class="mov-top"><span class="badge" style="background:var(--okbg);color:var(--ok)">✓ Completada</span><span class="when">${fmtFecha(m.fecha)}</span></div>
       <div class="mov-meta">Proveedor: <b>${esc(m.proveedor || '-')}</b>${m.documento ? ' · Doc: <b>' + esc(m.documento) + '</b>' : ''}<br>Subtotal ${money(f.subtotal)} · IVA ${num(f.ivaPct)}% (${money(f.iva)}) · <b>Total factura ${money(f.totalFactura)}</b>${Math.abs(f.diferencia || 0) > 0.009 ? ' · <span style="color:var(--amber)">Diferencia ' + money(f.diferencia) + '</span>' : ''}<br>Completó: ${esc(f.completadoPorNombre || '-')}</div>
       <div class="actions"><button class="btn btn-out btn-sm" onclick="S.factEdit['${esc(m._id)}']=true;renderMain()">Corregir</button></div></div>`; };
+  /* [PRECIO AUTOMÁTICO] Con los precios del catálogo ya escritos, recalcula líneas y comparación apenas se pinta la pantalla */
+  setTimeout(() => pend.concat(hechas.filter(m => editables[m._id])).forEach(m => { try { calcFactura(m._id); } catch (e) {} }), 0);
   return `<div class="card"><h2>$ Facturación</h2>
       <p class="hint">Recepción registra solo las <b>cantidades</b>. Aquí Oficina las <b>confirma</b> contra la factura del proveedor y escribe el <b>precio por unidad</b> de cada producto (sin IVA) y el <b>VALOR TOTAL</b> de la factura. El IVA es <b>15 %</b> fijo y el sistema calcula el resto con las unidades que ingresó Recepción. Las cantidades no se pueden cambiar desde aquí.</p></div>
     <div class="card"><h2>Por completar (${pend.length})</h2>
