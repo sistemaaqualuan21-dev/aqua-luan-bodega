@@ -927,7 +927,17 @@ function revisar(tab) {
   if (c.campos.includes('asesor') && !f.campos.asesor) errores.push('Selecciona el asesor.');
   if (c.campos.includes('autoriza') && !valorAutoriza(f)) errores.push('Falta quién autoriza la salida: elige Recepción, o Administrador / Dueño y escribe su nombre.');
   if (c.campos.includes('motivoSalida') && !valorMotivoSalida(f)) errores.push('Falta el motivo de la salida.');
-  if (c.limitar) elegidos.filter(it => f.qty[it.id] > it.stock).forEach(it =>
+  if (c.limitar && c.etapa === 'CARGA') { /* [CARGA] debe coincidir con lo que entró a Producto terminado */
+    const fuera = elegidos.filter(it => f.qty[it.id] > it.stock);
+    if (fuera.length) {
+      errores.push('⚠ NO COINCIDE con los productos que entraron a Producto terminado. Detalle:');
+      fuera.forEach(it => {
+        const pend = enviosPT().filter(m => m.envioPT.estado === 'PENDIENTE').reduce((a, m) => a + (m.items || []).filter(x => x.nombre === it.nombre).reduce((b, x) => b + (Number(x.cantidad) || 0), 0), 0);
+        const hay = Math.max(0, Number(it.stock) || 0), pides = Number(f.qty[it.id]) || 0;
+        errores.push(`• ${it.nombre}: quieres cargar ${num(pides)} y ${hay <= 0 ? 'NO ha entrado ninguno a P. terminado' : 'solo han entrado ' + num(hay)} (faltan ${num(pides - hay)}).${pend ? ` Producción envió ${num(pend)} que P. terminado aún no confirma.` : ''}`);
+      });
+    }
+  } else if (c.limitar) elegidos.filter(it => f.qty[it.id] > it.stock).forEach(it =>
     errores.push(`${it.categoria ? it.categoria + ' · ' : ''}${it.nombre}: pides ${num(f.qty[it.id])} pero solo hay ${num(it.stock)}.`));
   /* [PRODUCCIÓN→PT] Receta obligatoria y no consumir más materia prima de la que hay en producción */
   if (c.produce) {
