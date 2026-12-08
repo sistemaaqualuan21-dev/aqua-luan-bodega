@@ -892,6 +892,12 @@ function revisar(tab) {
   if (!f.campos.fecha) errores.push('Falta la fecha.');
   if (f.campos.fecha > hoy()) errores.push('La fecha no puede ser futura.');
   if (c.campos.includes('proveedor') && !upper(f.campos.proveedor)) errores.push('Selecciona el proveedor.');
+  /* [DUPLICADOS] La misma guía / factura N° del mismo proveedor no se puede registrar dos veces (se ignoran las anuladas) */
+  if (c.campos.includes('proveedor') && c.campos.includes('documento') && upper(f.campos.documento)) {
+    const normDoc = x => upper(x).replace(/[^A-Z0-9]/g, ''), dn = normDoc(f.campos.documento), pv = upper(f.campos.proveedor);
+    const rep = S.movs.find(m => !m.anulado && m.etapa === 'RECEPCION' && m.documento && normDoc(m.documento) === dn && upper(m.proveedor) === pv);
+    if (rep) errores.push(`La guía / factura N° ${upper(f.campos.documento)} ya está ingresada (proveedor ${pv}, fecha ${fmtFecha(rep.fecha)}). No se puede registrar dos veces.`);
+  }
   if (c.campos.includes('asesor') && !f.campos.asesor) errores.push('Selecciona el asesor.');
   if (c.campos.includes('autoriza') && !valorAutoriza(f)) errores.push('Falta quién autoriza la salida. Recepción no está; indica quién te autorizó.');
   if (c.campos.includes('motivoSalida') && !valorMotivoSalida(f)) errores.push('Falta el motivo de la salida.');
