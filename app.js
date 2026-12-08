@@ -392,7 +392,7 @@ function renderFacturacion() {
       <label style="display:flex;gap:8px;align-items:center;font-size:13px;font-weight:700;margin:8px 0"><input type="checkbox" data-f="conf" ${edit ? 'checked' : ''} onchange="calcFactura('${esc(m._id)}')"> Confirmo que las cantidades coinciden con la factura</label>
       <div class="grid2">
         <div><label class="lbl">IVA de la factura</label><div class="in" style="display:flex;align-items:center;font-weight:800">${IVA_FACTURA} % (fijo)</div></div>
-        <div><label class="lbl">VALOR TOTAL de la factura (con IVA) $</label><input class="in" type="number" inputmode="decimal" min="0" step="any" data-f="total" placeholder="0.00" value="${edit && f.totalFactura !== undefined ? f.totalFactura : ''}" oninput="calcFactura('${esc(m._id)}')"></div>
+        <div><label class="lbl">VALOR TOTAL de la factura (con IVA) $</label><input class="in" type="number" inputmode="decimal" min="0" step="any" data-f="total" placeholder="0.00" value="${edit && f.totalFactura !== undefined ? f.totalFactura : ''}" data-man="${edit && f.totalFactura !== undefined ? '1' : ''}" oninput="this.dataset.man=this.value===''?'':'1';calcFactura('${esc(m._id)}')"></div>
       </div>
       <div class="msg" data-f="dif" style="background:var(--soft);color:var(--muted)">Escribe los precios por unidad y el total para comparar.</div>
       <div class="actions"><button class="btn btn-main btn-sm" onclick="guardarFactura('${esc(m._id)}')">Guardar valores</button>
@@ -424,7 +424,13 @@ function leerFactura(id) {
 }
 /* Compara en vivo: subtotal + IVA contra el total que escribió Oficina */
 function calcFactura(id) {
-  const d = leerFactura(id); if (!d) return;
+  let d = leerFactura(id); if (!d) return;
+  /* [TOTAL AUTOMÁTICO] Mientras Oficina no escriba el total a mano, se calcula: subtotal + IVA */
+  const totEl = d.box.querySelector('[data-f=total]'), auto = !totEl.dataset.man;
+  if (auto) {
+    totEl.value = d.okPrecios ? r2(d.sub + r2(d.sub * d.iva / 100)).toFixed(2) : '';
+    d = leerFactura(id);
+  }
   d.box.querySelectorAll('[data-f=precio]').forEach(el => { /* precio unitario calculado = total de la línea ÷ cantidad */
     const q = Number(el.dataset.q) || 0, n = Number(String(el.value).replace(',', '.')), u = el.parentNode.querySelector('[data-f=pu]');
     if (u) u.textContent = el.value !== '' && q > 0 && n >= 0 ? '→ Línea $' + r2(n * q).toFixed(2) : '';
@@ -433,7 +439,7 @@ function calcFactura(id) {
   if (!d.okPrecios || !d.okIva || !d.okTot) { msg.className = 'msg'; msg.style.cssText = 'background:var(--soft);color:var(--muted)'; msg.textContent = 'Escribe los precios por unidad y el total para comparar.'; return; }
   const valIva = r2(d.sub * d.iva / 100), esperado = r2(d.sub + valIva), dif = r2(d.tot - esperado);
   msg.style.cssText = '';
-  if (Math.abs(dif) <= 0.02) { msg.className = 'msg ok'; msg.innerHTML = `✓ Cuadra: subtotal ${money(d.sub)} + IVA ${money(valIva)} = <b>${money(esperado)}</b>`; }
+  if (Math.abs(dif) <= 0.02) { msg.className = 'msg ok'; msg.innerHTML = `✓ ${auto ? 'Total calculado' : 'Cuadra'}: subtotal ${money(d.sub)} + IVA ${money(valIva)} = <b>${money(esperado)}</b>${auto ? '. Si la factura del proveedor dice otro valor, escríbelo en el total.' : ''}`; }
   else { msg.className = 'msg warn'; msg.innerHTML = `⚠ No cuadra. Subtotal de las líneas (${money(d.sub)}) + IVA (${money(valIva)}) da <b>${money(esperado)}</b> y escribiste <b>${money(d.tot)}</b> (diferencia <b>${money(dif)}</b>). Revisa los precios por unidad o el total.`; }
 }
 function guardarFactura(id) {
