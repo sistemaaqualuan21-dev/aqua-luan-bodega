@@ -57,6 +57,8 @@ const ETAPAS = {
   /* [PRODUCCIÓN→PT] Producción fabrica con la materia prima (se descuenta sola según la receta) y envía a P. terminado */
   PRODUCIDO:  { n: '2➜3', titulo: 'Producción → P. terminado', corto: 'Producido', area: 'TERMINADO', c: 'e3', desc: 'Escribe cuántos productos terminados hiciste. La materia prima se descuenta sola según los insumos de productos.' },
   TERMINADO:  { n: '3', titulo: 'Bodega de producto terminado', corto: 'P. terminado', area: 'TERMINADO', c: 'e3', desc: 'Confirma el producto terminado que envía Producción. Solo lo aceptado entra a la bodega.' },
+  /* [P.T.→CARGA] P. terminado entrega producto a Carga; Carga confirma lo que recibe. Solo lo confirmado se puede cargar al camión */
+  ENTREGA_CARGA: { n: '3➜4', titulo: 'P. terminado → Carga', corto: 'A Carga', area: 'TERMINADO', c: 'e4', desc: 'P. terminado entrega producto a Carga. Carga confirma lo que recibe y solo eso puede cargar al camión.' },
   CARGA:      { n: '4', titulo: 'Carga al camión',            corto: 'Carga',        area: 'TERMINADO', c: 'e4', desc: 'Producto terminado que se carga al camión de cada asesor.' },
   DEVOLUCION: { n: '↩', titulo: 'Devolución del camión',      corto: 'Devolución',   area: 'TERMINADO', c: 'e5', desc: 'Producto LLENO que el asesor regresa sin vender.' },
   /* [FACTURACIÓN] Oficina completa IVA y total de las recepciones; no registra movimientos de stock */
@@ -105,7 +107,7 @@ const S = {
   user: null, perfil: null, nombre: '', roles: [], esAdmin: false, soloLectura: false,
   insumos: [], productos: [], movs: [], asesores: [], usuariosBod: [], proveedoresDB: [],
   recetas: {}, recEdit: {}, /* [PRODUCCIÓN→PT] recetas por producto y borrador de edición (Admin) */
-  tab: 'inicio', form: {}, modo: { RECEPCION: 'PROVEEDOR', CARGA: 'CARGA', PRODUCCION: 'INSUMOS', DANO: 'INSUMOS', AJUSTE: 'INSUMOS', stock: 'INSUMOS', admin: 'USUARIOS' },
+  tab: 'inicio', form: {}, modo: { RECEPCION: 'PROVEEDOR', TERMINADO: 'RECIBIR', CARGA: 'CARGA', PRODUCCION: 'INSUMOS', DANO: 'INSUMOS', AJUSTE: 'INSUMOS', stock: 'INSUMOS', admin: 'USUARIOS' },
   cuadre: { fecha: '', cache: {}, cargando: false, error: '' },
   hist: { desde: '', hasta: '', etapa: '', q: '', limite: 40 },
   unsubs: [], firma: '', renderPendiente: false, errorReglas: false
@@ -272,10 +274,12 @@ document.addEventListener('focusout', () => {
 
 /* ══════════════════════════ CÁLCULO DE STOCK ══════════════════════════ */
 function calcularStock() {
-  const ins = {}, pt = {}, env = {};
+  const ins = {}, pt = {}, env = {}, cg = {};
   const E = n => (env[n] = env[n] || { ret: 0, prod: 0, dano: 0, aj: 0, stock: 0 });
   const I = id => (ins[id] = ins[id] || { rec: 0, prod: 0, dano: 0, perd: 0, aj: 0, stock: 0 });
-  const P = n => (pt[n] = pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, falt: 0, aj: 0, stock: 0 });
+  const P = n => (pt[n] = pt[n] || { term: 0, ent: 0, dano: 0, falt: 0, aj: 0, stock: 0 });
+  /* [P.T.→CARGA] Producto que tiene Carga = lo que recibió de P. terminado (confirmado) − cargado a camiones + devuelto */
+  const C = n => (cg[n] = cg[n] || { rec: 0, carga: 0, dev: 0, stock: 0 });
   /* [PRODUCCIÓN→PT] Materia prima EN PRODUCCIÓN = lo que producción recibió de bodega − lo consumido según receta ± ajuste */
   const lin = {}, L = id => (lin[id] = lin[id] || { rec: 0, cons: 0, aj: 0, dano: 0, stock: 0 });
   for (const m of S.movs) {
@@ -302,8 +306,9 @@ function calcularStock() {
         /* [PRODUCCIÓN→PT] Entra a la bodega de terminado solo lo que P. terminado aceptó */
         /* [CUADRE P.T.] Entra EXACTAMENTE lo que envió Producción; lo dañado y lo faltante que reportó P. terminado se descuentan aparte (el stock neto no cambia) */
         case 'PRODUCIDO': if (m.envioPT && m.envioPT.estado !== 'PENDIENTE') { const x = P(it.nombre); x.term += q; x.dano += Number(m.envioPT.danado?.[it.nombre]) || 0; x.falt += Number(m.envioPT.faltante?.[it.nombre]) || 0; } break;
-        case 'CARGA': P(it.nombre).carga += q; break;
-        case 'DEVOLUCION': P(it.nombre).dev += q; break;
+        case 'CARGA': C(it.nombre).carga += q; break;
+        case 'DEVOLUCION': C(it.nombre).dev += q; break;
+        case 'ENTREGA_CARGA': P(it.nombre).ent += q; if (m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE') C(it.nombre).rec += Number(m.entregaCarga.recibido?.[it.nombre]) || 0; break; /* [P.T.→CARGA] sale de P.T. al entregar; entra a Carga al confirmar */
         case 'DANO': if (m.area === 'INSUMOS') I(it.id).dano += q; else if (m.area === 'ENVASES') E(it.nombre).dano += q; else if (m.area === 'LINEA') L(it.id).dano += q; /* [PROD. DIARIO] */ else P(it.nombre).dano += q; break;
         case 'AJUSTE': if (m.area === 'INSUMOS') I(it.id).aj += q; else if (m.area === 'ENVASES') E(it.nombre).aj += q; else if (m.area === 'LINEA') L(it.id).aj += q; else P(it.nombre).aj += q; break;
       }
@@ -312,9 +317,10 @@ function calcularStock() {
   }
   Object.values(lin).forEach(s => s.stock = Math.round((s.rec - s.cons + s.aj - s.dano) * 10000) / 10000);
   Object.values(ins).forEach(s => s.stock = s.rec - s.prod - s.dano - s.perd + s.aj); /* [ENTREGA] − pérdida */
-  Object.values(pt).forEach(s => s.stock = s.term - s.carga + s.dev - s.dano - s.falt + s.aj);
+  Object.values(pt).forEach(s => s.stock = s.term - s.ent - s.dano - s.falt + s.aj);
+  Object.values(cg).forEach(s => s.stock = s.rec - s.carga + s.dev);
   Object.values(env).forEach(s => s.stock = s.ret - s.prod - s.dano + s.aj);
-  return { ins, pt, env, lin };
+  return { ins, pt, env, lin, cg };
 }
 function insumosActivos() {
   return S.insumos.filter(i => i.activo !== false).sort((a, b) =>
@@ -327,16 +333,17 @@ function itemsDeArea(area, stock) {
   if (area === 'INSUMOS') return insumosActivos().map(i => ({ id: i.id, nombre: i.nombre, categoria: i.categoria, stock: stock.ins[i.id]?.stock || 0, minimo: Number(i.minimo) || 0 }));
   if (area === 'LINEA') return insumosActivos().map(i => ({ id: i.id, nombre: i.nombre, categoria: i.categoria, stock: stock.lin[i.id]?.stock || 0, minimo: 0 })); /* [PRODUCCIÓN→PT] */
   if (area === 'ENVASES') return ENVASES_PRESTAMO.map(n => ({ id: n, nombre: n, stock: stock.env[n]?.stock || 0, minimo: 0 }));
+  if (area === 'CARGA') return S.productos.map(p => ({ id: p.nombre, nombre: p.nombre, stock: stock.cg[p.nombre]?.stock || 0, minimo: 0 })); /* [P.T.→CARGA] */
   return S.productos.map(p => ({ id: p.nombre, nombre: p.nombre, stock: stock.pt[p.nombre]?.stock || 0, minimo: 0 }));
 }
-function nombreArea(a) { return a === 'INSUMOS' ? 'Insumos' : a === 'ENVASES' ? 'Envases vacíos' : a === 'LINEA' ? 'Materia prima en producción' : 'Producto terminado'; }
+function nombreArea(a) { return a === 'INSUMOS' ? 'Insumos' : a === 'ENVASES' ? 'Envases vacíos' : a === 'LINEA' ? 'Materia prima en producción' : a === 'CARGA' ? 'Producto en Carga' : 'Producto terminado'; }
 
 /* ══════════════════════════ NAVEGACIÓN ══════════════════════════ */
 const SCREENS = {
   inicio:     { label: 'Inicio',            render: renderInicio },
   RECEPCION:  { label: '1 · Recepción',     form: true, rol: 'RECEPCION' },
   PRODUCCION: { label: '2 · Producción',    form: true, rol: 'PRODUCCION' },
-  TERMINADO:  { label: '3 · P. terminado',  render: renderTerminado, rol: 'TERMINADO' }, /* [PRODUCCIÓN→PT] sin registro manual: confirma envíos de Producción */
+  TERMINADO:  { label: '3 · P. terminado',  form: true, rol: 'TERMINADO' }, /* [PRODUCCIÓN→PT] sin registro manual: confirma envíos de Producción */
   CARGA:      { label: '4 · Carga camión',  form: true, rol: 'CARGA' },
   FACTURACION: { label: '$ Facturación',    render: renderFacturacion, rol: 'FACTURACION' }, /* [FACTURACIÓN] */
   DANO:       { label: '⚠ Daños',           form: true },
@@ -514,7 +521,7 @@ function renderInicio() {
     </div>
   </div>
   ${sinCatalogo && S.esAdmin ? `<div class="msg warn">Todavía no hay catálogo de insumos. Ve a <b>⚙ Admin → Catálogo</b> y pulsa “Cargar lista inicial”.</div>` : ''}
-  ${avisoEntregasInicio()}${avisoPTInicio()}
+  ${avisoEntregasInicio()}${avisoPTInicio()}${avisoCargaInicio()}
   ${quick ? `<div class="quick" style="margin-bottom:12px">${quick}</div>` : ''}
   <div class="kpis">
     <div class="kpi" style="border-color:var(--e1)"><span>Recibido hoy</span><b>${num(tot('RECEPCION'))}</b><small>unidades de insumos</small></div>
@@ -550,11 +557,16 @@ function cfgDe(tab) {
         campos: !env && requiereAvisoRecepcion() ? ['autoriza', 'motivoSalida', 'directoPT', 'fecha', 'nota'] : ['fecha', 'nota'],
         seg: segP };
     }
+    case 'TERMINADO': { /* [P.T.→CARGA] recibir de Producción (confirmar) o entregar a Carga */
+      const segT = { modo: 'TERMINADO', ops: [['RECIBIR', 'Recibir de Producción'], ['ENTREGAR', '➜ Entregar a Carga']] };
+      if (S.modo.TERMINADO === 'ENTREGAR') return { key: 'ENTREGA_CARGA', etapa: 'ENTREGA_CARGA', area: 'TERMINADO', limitar: true, entregaCarga: true, campos: ['fecha', 'nota'], seg: segT };
+      return { key: 'TERM_RECIBIR', etapa: 'TERMINADO', area: 'TERMINADO', limitar: false, recibirPT: true, campos: [], seg: segT };
+    }
     case 'CARGA': {
       const segC = { modo: 'CARGA', ops: [['CARGA', '4 · Cargar'], ['DEVOLUCION', '↩ Devolución'], ['RETORNO_ENVASE', '♻ Envases']] };
       if (S.modo.CARGA === 'RETORNO_ENVASE') return { key: 'RETORNO_ENVASE', etapa: 'RETORNO_ENVASE', area: 'ENVASES', limitar: false, campos: ['asesor', 'fecha', 'nota'], seg: segC };
       const dev = S.modo.CARGA === 'DEVOLUCION';
-      return { key: dev ? 'DEVOLUCION' : 'CARGA', etapa: dev ? 'DEVOLUCION' : 'CARGA', area: 'TERMINADO', limitar: !dev, campos: ['asesor', 'fecha', 'nota'], seg: segC };
+      return { key: dev ? 'DEVOLUCION' : 'CARGA', etapa: dev ? 'DEVOLUCION' : 'CARGA', area: 'CARGA', limitar: !dev, campos: ['asesor', 'fecha', 'nota'], seg: segC };
     }
     case 'DANO': {
       /* [DAÑOS-RECEPCIÓN] Quien solo tiene la etapa Recepción no registra daños de P. terminado (Insumos y Envases vacíos sí) */
@@ -587,7 +599,8 @@ function firmaFormulario(tab) {
   const ids = (c.area === 'INSUMOS' || c.area === 'LINEA') ? insumosActivos().map(i => i.id + i.nombre) : S.productos.map(p => p.nombre + c.area);
   return c.key + '|' + ids.join(',') + '|' + S.asesores.join(',') + '|' + S.errorReglas + '|' + firmaEntregas(tab) +
     (c.campos.includes('proveedor') ? '|' + listaProveedores().join(',') : '') + /* [PROVEEDORES] */
-    (c.produce ? '|' + JSON.stringify(S.recetas) + '|' + firmaPT() : ''); /* [PRODUCCIÓN→PT] */
+    (c.produce ? '|' + JSON.stringify(S.recetas) + '|' + firmaPT() : '') + /* [PRODUCCIÓN→PT] */
+    ((tab === 'TERMINADO' || tab === 'CARGA') ? '|' + firmaPT() + '|' + firmaCargaEnt() : ''); /* [P.T.→CARGA] */
 }
 function refrescarFormulario() {
   if (firmaFormulario(S.tab) !== S.firma) { renderMain(); return; }
@@ -696,7 +709,8 @@ function htmlFormulario(tab) {
   let avisoProd = c.produce ? `<div class="msg info">Escribe cuántas unidades de cada producto terminado hiciste. La materia prima se descuenta <b>sola</b> según los insumos de productos, de lo que tienes en producción. El envío queda <b>pendiente</b> hasta que Producto terminado lo confirme.</div>` : ''; /* [PRODUCCIÓN→PT] */
   const items = itemsDeArea(c.area, st);
   let aviso = '';
-  if (c.etapa === 'CARGA') aviso = `<div class="msg info">Solo producto lleno que sale de la bodega de terminado. Los envases vacíos de CAMBIO <b>no</b> se registran.</div>`;
+  if (c.etapa === 'CARGA') aviso = `<div class="msg info">Solo puedes cargar lo que P. terminado te <b>entregó y tú confirmaste</b>. Los envases vacíos de CAMBIO <b>no</b> se registran.</div>`;
+  if (c.entregaCarga) aviso = `<div class="msg info">Lo que entregues sale de P. terminado y queda <b>pendiente de confirmar</b> por Carga. Carga solo podrá cargar al camión lo que confirme.</div>`;
   if (c.etapa === 'DEVOLUCION') aviso = `<div class="msg info">Solo producto <b>LLENO</b> que regresa sin vender. Los envases vacíos de CAMBIO <b>no</b> entran al stock.</div>`;
   if (c.etapa === 'RETORNO_ENVASE') aviso = `<div class="msg info">Solo envases <b>PRESTADOS</b> que el asesor recuperó de los clientes (los que marcó como “devolvió” en la app de pedidos). Entran al stock de <b>envases vacíos</b> para luego ir a producción. Los envases de CAMBIO <b>no</b> se registran.</div>`;
   if (c.etapa === 'PRODUCCION' && c.area === 'ENVASES') aviso = `<div class="msg info">Envases vacíos (devueltos de préstamos) que pasan a producción para llenarse.</div>`;
@@ -708,6 +722,7 @@ function htmlFormulario(tab) {
   if (c.etapa === 'AJUSTE' && c.area === 'LINEA') aviso = `<div class="msg warn">Escribe lo que contaste físicamente de materia prima que está en la línea de producción (sin usar). Lo que dejes vacío no se toca.</div>`;
   else if (c.etapa === 'AJUSTE') aviso = `<div class="msg warn">Escribe solo lo que contaste. Lo que dejes vacío no se toca. ${c.area === 'TERMINADO' ? 'La diferencia también se registra en el Inventario del dashboard.' : ''}</div>`;
   const seg = c.seg ? `<div class="seg" style="margin-bottom:12px">${c.seg.ops.map(([v, l]) => `<button class="${S.modo[c.seg.modo] === v ? 'on' : ''}" onclick="setModo('${c.seg.modo}','${v}')">${esc(l)}</button>`).join('')}</div>` : '';
+  if (c.recibirPT) return renderTerminado(seg); /* [P.T.→CARGA] modo: recibir de Producción */
   const resumenCarga = (tab === 'CARGA') ? htmlResumenCargas() : '';
   let lista;
   if (!items.length) {
@@ -732,8 +747,8 @@ function htmlFormulario(tab) {
             </div>${c.precio ? htmlPrecioItem(c, f, it) : ''}</div>`;
         }).join('')}</div>`).join('');
   }
-  const soloLect = S.soloLectura || (c.etapa !== 'DANO' && c.etapa !== 'AJUSTE' && !puede(c.envio ? 'RECEPCION' : c.produce ? 'PRODUCCION' : c.etapa === 'DEVOLUCION' || c.etapa === 'RETORNO_ENVASE' ? 'CARGA' : c.etapa));
-  const pendEnt = (tab === 'RECEPCION' || tab === 'PRODUCCION') ? htmlPendientesEntrega(tab) + (c.produce ? htmlEnviosPTProduccion() : '') : '';
+  const soloLect = S.soloLectura || (c.etapa !== 'DANO' && c.etapa !== 'AJUSTE' && !puede(c.envio ? 'RECEPCION' : c.entregaCarga ? 'TERMINADO' : c.produce ? 'PRODUCCION' : c.etapa === 'DEVOLUCION' || c.etapa === 'RETORNO_ENVASE' ? 'CARGA' : c.etapa));
+  const pendEnt = (tab === 'RECEPCION' || tab === 'PRODUCCION') ? htmlPendientesEntrega(tab) + (c.produce ? htmlEnviosPTProduccion() : '') : ((tab === 'CARGA' || (tab === 'TERMINADO' && c.entregaCarga)) ? htmlPendientesCarga(tab) : '');
   return `${pendEnt}
   <div class="card">
     <div class="step-head"><div class="step-num" style="background:var(--${e.c}bg);color:var(--${e.c})">${esc(e.n)}</div>
@@ -927,14 +942,14 @@ function revisar(tab) {
   if (c.campos.includes('asesor') && !f.campos.asesor) errores.push('Selecciona el asesor.');
   if (c.campos.includes('autoriza') && !valorAutoriza(f)) errores.push('Falta quién autoriza la salida: elige Recepción, o Administrador / Dueño y escribe su nombre.');
   if (c.campos.includes('motivoSalida') && !valorMotivoSalida(f)) errores.push('Falta el motivo de la salida.');
-  if (c.limitar && c.etapa === 'CARGA') { /* [CARGA] debe coincidir con lo que entró a Producto terminado */
+  if (c.limitar && c.etapa === 'CARGA') { /* [CARGA] debe coincidir con lo que P. terminado entregó y Carga confirmó */
     const fuera = elegidos.filter(it => f.qty[it.id] > it.stock);
     if (fuera.length) {
-      errores.push('⚠ NO COINCIDE con los productos que entraron a Producto terminado. Detalle:');
+      errores.push('⚠ NO COINCIDE con los productos que P. terminado te entregó y tú confirmaste. Detalle:');
       fuera.forEach(it => {
-        const pend = enviosPT().filter(m => m.envioPT.estado === 'PENDIENTE').reduce((a, m) => a + (m.items || []).filter(x => x.nombre === it.nombre).reduce((b, x) => b + (Number(x.cantidad) || 0), 0), 0);
+        const pend = entregasCarga().filter(m => m.entregaCarga.estado === 'PENDIENTE').reduce((a, m) => a + (m.items || []).filter(x => x.nombre === it.nombre).reduce((b, x) => b + (Number(x.cantidad) || 0), 0), 0);
         const hay = Math.max(0, Number(it.stock) || 0), pides = Number(f.qty[it.id]) || 0;
-        errores.push(`• ${it.nombre}: quieres cargar ${num(pides)} y ${hay <= 0 ? 'NO ha entrado ninguno a P. terminado' : 'solo han entrado ' + num(hay)} (faltan ${num(pides - hay)}).${pend ? ` Producción envió ${num(pend)} que P. terminado aún no confirma.` : ''}`);
+        errores.push(`• ${it.nombre}: quieres cargar ${num(pides)} y ${hay <= 0 ? 'NO has recibido ninguno de P. terminado' : 'solo has recibido ' + num(hay)} (faltan ${num(pides - hay)}).${pend ? ` P. terminado entregó ${num(pend)} que aún no confirmas.` : ''}`);
       });
     }
   } else if (c.limitar) elegidos.filter(it => f.qty[it.id] > it.stock).forEach(it =>
@@ -1017,6 +1032,7 @@ function confirmarGuardar(tab) {
     doc.consumo = Object.entries(consumoDe(f.qty)).map(([id, q]) => { const i = S.insumos.find(x => x.id === id) || {}; return { id, nombre: i.nombre || id, categoria: i.categoria || '', cantidad: q }; });
     doc.envioPT = { estado: 'PENDIENTE' };
   }
+  if (c.entregaCarga) doc.entregaCarga = { estado: 'PENDIENTE' }; /* [P.T.→CARGA] Carga debe confirmar lo que recibe */
   if (c.campos.includes('asesor')) doc.ruta = f.campos.asesor;
   if (c.etapa === 'DANO') doc.motivo = f.campos.motivo || 'OTRO';
   /* [ENTREGA] Recepción envía → Producción confirma; Producción saca sola → Recepción confirma */
@@ -1071,7 +1087,7 @@ function sincronizarDashboard(movId, doc, reversa) {
 /* ══════════════════════════ STOCK ══════════════════════════ */
 function renderStock() {
   const st = calcularStock(), a = S.modo.stock;
-  const seg = `<div class="seg" style="margin-bottom:12px">${[['INSUMOS', 'Insumos'], ['LINEA', 'En producción'], ['TERMINADO', 'P. terminado'], ['ENVASES', 'Envases vacíos']].map(([v, l]) => `<button class="${a === v ? 'on' : ''}" onclick="S.modo.stock='${v}';renderMain()">${l}</button>`).join('')}</div>`;
+  const seg = `<div class="seg" style="margin-bottom:12px">${[['INSUMOS', 'Insumos'], ['LINEA', 'En producción'], ['TERMINADO', 'P. terminado'], ['CARGA', 'En Carga'], ['ENVASES', 'Envases vacíos']].map(([v, l]) => `<button class="${a === v ? 'on' : ''}" onclick="S.modo.stock='${v}';renderMain()">${l}</button>`).join('')}</div>`;
   let cuerpo;
   if (a === 'INSUMOS') {
     const items = insumosActivos();
@@ -1096,6 +1112,8 @@ function renderStock() {
       }).join('') + `<div class="card"><h2>Total general de insumos</h2><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Categoría</th><th class="n">Recibido</th><th class="n">A prod.</th><th class="n">Dañado</th><th class="n">Pérdida</th><th class="n">Ajuste</th><th class="n">Stock</th><th class="n">Mín.</th></tr></thead><tbody>
           ${totCat.map(x => `<tr><td><b>${esc(x.cat)}</b></td><td class="n">${num(x.t.rec)}</td><td class="n">${num(x.t.prod)}</td><td class="n">${num(x.t.dano)}</td><td class="n">${num(x.t.perd)}</td><td class="n">${fmtAj(x.t.aj)}</td><td class="n" style="font-weight:800">${num(x.t.stock)}</td><td class="n">${num(sumMin(items.filter(i => i.categoria === x.cat)))}</td></tr>`).join('')}
           </tbody><tfoot><tr class="tot"><td>TOTAL GENERAL</td><td class="n">${num(totGen.rec)}</td><td class="n">${num(totGen.prod)}</td><td class="n">${num(totGen.dano)}</td><td class="n">${num(totGen.perd)}</td><td class="n">${fmtAj(totGen.aj)}</td><td class="n">${num(totGen.stock)}</td><td class="n">${num(sumMin(items))}</td></tr></tfoot></table></div></div>` : '<div class="card empty">No hay catálogo de insumos todavía.</div>');
+  } else if (a === 'CARGA') { /* [P.T.→CARGA] */
+    cuerpo = htmlStockCarga(st);
   } else if (a === 'LINEA') { /* [PRODUCCIÓN→PT] */
     cuerpo = htmlStockLinea(st);
   } else if (a === 'ENVASES') {
@@ -1111,10 +1129,10 @@ function renderStock() {
     const nombres = [...new Set([...S.productos.map(p => p.nombre), ...Object.keys(st.pt)])].sort();
     const total = nombres.reduce((a, n) => a + (st.pt[n]?.stock || 0), 0);
     cuerpo = `<div class="kpis"><div class="kpi" style="border-color:var(--e3)"><span>Unidades en bodega de terminado</span><b>${num(total)}</b></div></div>
-      <div class="card"><h2>Producto terminado</h2><p class="hint">En bodega = terminado (lo que envió Producción) − cargado + devuelto − dañado − faltante ± ajuste. Lo que está en los camiones ya no cuenta aquí.</p>
-      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Cargado</th><th class="n">Devuelto</th><th class="n">Dañado</th><th class="n">Faltante</th><th class="n">Ajuste</th><th class="n">En bodega</th></tr></thead><tbody>
-      ${nombres.map(n => { const s = st.pt[n] || { term: 0, carga: 0, dev: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
-        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.carga)}</td><td class="n">${num(s.dev)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}
+      <div class="card"><h2>Producto terminado</h2><p class="hint">En bodega = terminado (lo que envió Producción) − entregado a Carga − dañado − faltante ± ajuste. Lo que ya está en Carga o en los camiones ya no cuenta aquí.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Terminado</th><th class="n">Entregado a Carga</th><th class="n">Dañado</th><th class="n">Faltante</th><th class="n">Ajuste</th><th class="n">En bodega</th></tr></thead><tbody>
+      ${nombres.map(n => { const s = st.pt[n] || { term: 0, ent: 0, dano: 0, falt: 0, aj: 0, stock: 0 };
+        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.term)}</td><td class="n">${num(s.ent)}</td><td class="n">${num(s.dano)}</td><td class="n">${num(s.falt)}</td><td class="n">${s.aj ? (s.aj > 0 ? '+' : '') + num(s.aj) : '0'}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}
       </tbody></table></div></div>`;
   }
   return `<div class="card"><h2>Stock actual</h2><p class="hint">Se calcula en vivo con todos los movimientos no anulados.</p>${seg}</div>${cuerpo}`;
@@ -1133,6 +1151,7 @@ function htmlMov(m, sinAcciones) {
     m.ruta ? `Asesor: <b>${esc(m.ruta)}</b>` : '',
     m.proveedor ? `Proveedor: <b>${esc(m.proveedor)}</b>${m.documento ? ' · Doc ' + esc(m.documento) : ''}` : '',
     m.valorTotal !== undefined ? `Total factura: <b>${money(m.valorTotal)}</b>` : '', /* [PRECIO] */
+    m.entregaCarga?.confirmadoPorNombre ? `Recibió Carga: <b>${esc(m.entregaCarga.confirmadoPorNombre)}</b>${m.entregaCarga.nota ? ' (' + esc(m.entregaCarga.nota) + ')' : ''}` : '',
     m.envioPT?.confirmadoPorNombre ? `Recibió P. terminado: <b>${esc(m.envioPT.confirmadoPorNombre)}</b>${m.envioPT.nota ? ' (' + esc(m.envioPT.nota) + ')' : ''}` : '', /* [PRODUCCIÓN→PT] */
     m.motivo ? `Motivo: <b>${esc(m.motivo)}</b>` : '',
     m.entrega?.autorizadoPor ? `Autorizó: <b>${esc(m.entrega.autorizadoPor)}</b> (${esc(m.entrega.motivoSalida || '')})` : '',
@@ -1143,11 +1162,13 @@ function htmlMov(m, sinAcciones) {
     m.anulado ? `<span style="color:var(--red)">ANULADO por ${esc(m.anuladoPorNombre || '-')}: ${esc(m.motivoAnulacion || '')}</span>` : ''
   ].filter(Boolean).join(' · ');
   const ptC = m.etapa === 'PRODUCIDO' && m.envioPT && m.envioPT.estado !== 'PENDIENTE' ? m.envioPT : null; /* [PRODUCCIÓN→PT] */
-  const chips = m.etapa === 'PRODUCIDO' ? (m.items || []).map(i => `<span class="chip">${esc(i.nombre)}: ${num(i.cantidad)}${ptC && (Number(ptC.recibido?.[i.nombre]) || 0) !== Number(i.cantidad) ? ' → recibió ' + num(ptC.recibido?.[i.nombre] || 0) : ''}</span>`).join('') +
+  const ecC = m.etapa === 'ENTREGA_CARGA' && m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE' ? m.entregaCarga : null; /* [P.T.→CARGA] */
+  const chips = m.etapa === 'ENTREGA_CARGA' ? (m.items || []).map(i => `<span class="chip">${esc(i.nombre)}: ${num(i.cantidad)}${ecC && (Number(ecC.recibido?.[i.nombre]) || 0) !== Number(i.cantidad) ? ' → recibió ' + num(ecC.recibido?.[i.nombre] || 0) : ''}</span>`).join('')
+    : m.etapa === 'PRODUCIDO' ? (m.items || []).map(i => `<span class="chip">${esc(i.nombre)}: ${num(i.cantidad)}${ptC && (Number(ptC.recibido?.[i.nombre]) || 0) !== Number(i.cantidad) ? ' → recibió ' + num(ptC.recibido?.[i.nombre] || 0) : ''}</span>`).join('') +
     ((m.consumo || []).length ? `<div style="flex-basis:100%;font-size:11px;color:var(--muted);font-weight:700;margin-top:4px">Materia prima consumida:</div>` + m.consumo.map(x => `<span class="chip" style="opacity:.8">${esc((x.categoria || '').slice(0, 3))} · ${esc(x.nombre)}: ${num(x.cantidad)}</span>`).join('') : '')
     : (m.items || []).map(i => `<span class="chip">${i.categoria ? esc(i.categoria.slice(0, 3)) + ' · ' : ''}${esc(i.nombre)}: ${m.etapa === 'AJUSTE' ? (i.cantidad > 0 ? '+' : '') : ''}${num(i.cantidad)}${i.precioUnitario ? ' × ' + precioTxt(i.precioUnitario) + ivaTxt(i) + ' = ' + money(i.total) : ''}</span>`).join('');
   return `<div class="mov ${m.anulado ? 'anulado' : ''}">
-    <div class="mov-top">${etapaBadge(m.etapa)}${area}${m.entrega && !m.anulado ? badgeEntrega(m) : ''}${m.envioPT && !m.anulado ? badgePT(m) : ''}${m._pend ? '<span class="pend">⏳ pendiente de enviar</span>' : ''}
+    <div class="mov-top">${etapaBadge(m.etapa)}${area}${m.entrega && !m.anulado ? badgeEntrega(m) : ''}${m.envioPT && !m.anulado ? badgePT(m) : ''}${m.entregaCarga && !m.anulado ? badgeCarga(m) : ''}${m._pend ? '<span class="pend">⏳ pendiente de enviar</span>' : ''}
       <span class="when">${fmtFecha(m.fecha)} ${fmtHora(msDe(m))}</span></div>
     <div class="mov-meta">${meta}</div>
     <div class="mov-items">${chips}</div>
@@ -1155,6 +1176,7 @@ function htmlMov(m, sinAcciones) {
       <button class="btn btn-out btn-sm" onclick="elegirImpresion('${m._id}')">🖨 Imprimir</button>
       ${m.entrega && puedeCancelarEnvio(m) ? `<button class="btn btn-out btn-sm" style="color:var(--red)" onclick="pedirCancelarEnvio('${m._id}')">✖ Cancelar envío</button>` : ''}
       ${m.entrega && !m.anulado && accionEntrega(m) ? `<button class="btn btn-main btn-sm" onclick="abrirConfirmarEntrega('${m._id}')">${esc(accionEntrega(m))}</button>` : ''}
+      ${puedeConfirmarCarga(m) ? `<button class="btn btn-main btn-sm" onclick="abrirConfirmarCarga('${m._id}')">✔ Confirmar lo recibido</button>` : ''}
       ${puedeConfirmarPT(m) ? `<button class="btn btn-main btn-sm" onclick="abrirConfirmarPT('${m._id}')">✔ Confirmar lo recibido</button>` : ''}
       ${S.esAdmin && !m.anulado ? `<button class="btn btn-out btn-sm" style="color:var(--red)" onclick="pedirAnular('${m._id}')">Anular</button>` : ''}
     </div>`}</div>`;
@@ -1198,11 +1220,16 @@ function pedirAnular(id) {
   let avisoNeg = '';
   const entrada = ['RECEPCION', 'TERMINADO', 'DEVOLUCION', 'RETORNO_ENVASE'].includes(m.etapa) || (m.etapa === 'AJUSTE')
     || (m.etapa === 'PRODUCIDO' && m.envioPT && m.envioPT.estado !== 'PENDIENTE'); /* [PRODUCCIÓN→PT] */
+  if (m.etapa === 'ENTREGA_CARGA' && m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE') { /* [P.T.→CARGA] lo que Carga ya recibió no puede quedar en negativo */
+    const st = calcularStock();
+    const neg = (m.items || []).filter(i => (st.cg[i.nombre]?.stock || 0) - (Number(m.entregaCarga.recibido?.[i.nombre]) || 0) < 0);
+    if (neg.length) avisoNeg = `<div class="msg err">Al anular, Carga quedaría en negativo: ${neg.map(i => esc(i.nombre)).join(', ')} (ese producto ya se cargó a camiones). Revisa antes de continuar.</div>`;
+  }
   if (entrada) {
     const st = calcularStock();
     const neg = (m.items || []).filter(i => {
       const q = m.etapa === 'PRODUCIDO' ? Number(m.envioPT.recibido?.[i.nombre]) || 0 : Number(i.cantidad) || 0; if (q <= 0) return false;
-      const s = m.area === 'INSUMOS' ? (st.ins[i.id]?.stock || 0) : m.area === 'ENVASES' ? (st.env[i.nombre]?.stock || 0) : m.area === 'LINEA' ? (st.lin[i.id]?.stock || 0) : (st.pt[i.nombre]?.stock || 0);
+      const s = m.area === 'INSUMOS' ? (st.ins[i.id]?.stock || 0) : m.area === 'ENVASES' ? (st.env[i.nombre]?.stock || 0) : m.area === 'LINEA' ? (st.lin[i.id]?.stock || 0) : m.area === 'CARGA' ? (st.cg[i.nombre]?.stock || 0) : (st.pt[i.nombre]?.stock || 0);
       return s - q < 0;
     });
     if (neg.length) avisoNeg = `<div class="msg err">Al anular, quedarían en negativo: ${neg.map(i => esc(i.nombre)).join(', ')} (esa mercadería ya salió). Revisa antes de continuar.</div>`;
@@ -1234,6 +1261,7 @@ function imprimirMov(id) {
   const firmas = m.etapa === 'CARGA' ? [['ENTREGA BODEGA', quien], ['RECIBE ASESOR', ase]]
     : (m.etapa === 'DEVOLUCION' || m.etapa === 'RETORNO_ENVASE') ? [['ENTREGA ASESOR', ase], ['RECIBE BODEGA', quien]]
     : m.etapa === 'RECEPCION' ? [['ENTREGA PROVEEDOR', m.proveedor || ''], ['RECIBE BODEGA', quien]]
+    : m.etapa === 'ENTREGA_CARGA' ? [['ENTREGA P. TERMINADO', quien], ['RECIBE CARGA', m.entregaCarga?.confirmadoPorNombre || '']] /* [P.T.→CARGA] */
     : m.etapa === 'PRODUCIDO' ? [['ENTREGA PRODUCCIÓN', quien], ['RECIBE P. TERMINADO', m.envioPT?.confirmadoPorNombre || '']] /* [PRODUCCIÓN→PT] */
     : [['RESPONSABLE', quien]];
   const consumoTk = (m.consumo || []).length ? `<div><b>MATERIA PRIMA CONSUMIDA</b></div><table>${m.consumo.map(x => `<tr><td>${esc(x.nombre)} <i>(${esc(x.categoria || '')})</i></td><td class="r">${num(x.cantidad)}</td></tr>`).join('')}</table><hr>` : '';
@@ -1431,8 +1459,118 @@ function htmlEnviosPTProduccion() {
   return `${pend.length ? `<div class="card"><h2>⏳ Esperando confirmación de P. terminado (${pend.length})</h2>${pend.map(m => htmlMov(m)).join('')}</div>` : ''}
     ${ult.length ? `<div class="card"><h2>Últimos envíos confirmados por P. terminado</h2>${ult.map(m => htmlMov(m)).join('')}</div>` : ''}`;
 }
+
+/* ══════════════════ P. TERMINADO → CARGA (doble confirmación) ══════════════════
+   P. terminado entrega producto a Carga (etapa ENTREGA_CARGA, entregaCarga.estado = 'PENDIENTE'). El producto sale del
+   stock de P. terminado al entregar. Carga confirma lo que recibió (recibido / dañado / faltante); solo lo RECIBIDO
+   entra al stock de Carga y solo ese stock se puede cargar a los camiones. */
+function entregasCarga() { return S.movs.filter(m => m.etapa === 'ENTREGA_CARGA' && !m.anulado && m.entregaCarga); }
+function firmaCargaEnt() { return S.movs.filter(m => m.etapa === 'ENTREGA_CARGA').map(m => m._id + (m.entregaCarga?.estado || '') + (m.anulado ? 'x' : '')).join(','); }
+function puedeConfirmarCarga(m) { return !S.soloLectura && !m.anulado && m.etapa === 'ENTREGA_CARGA' && m.entregaCarga?.estado === 'PENDIENTE' && puede('CARGA'); }
+function badgeCarga(m) {
+  const est = m.entregaCarga?.estado;
+  const t = est === 'PENDIENTE' ? ['Pendiente: Carga confirma', 'var(--amberbg)', 'var(--amber)'] : est === 'CON_DIFERENCIA' ? ['Carga recibió con diferencia', 'var(--redbg)', 'var(--red)'] : est === 'CONFIRMADA' ? ['Confirmado por Carga', 'var(--okbg)', 'var(--ok)'] : null;
+  return t ? ` <span class="badge" style="background:${t[1]};color:${t[2]}">${esc(t[0])}</span>` : '';
+}
+function avisoCargaInicio() {
+  if (!puede('CARGA') || S.soloLectura) return '';
+  const n = entregasCarga().filter(puedeConfirmarCarga).length; if (!n) return '';
+  return `<div class="msg warn" style="display:flex;align-items:center;gap:10px;justify-content:space-between">
+    <span>🔔 Tienes <b>${n}</b> entrega(s) de P. terminado por confirmar en Carga.</span>
+    <button class="btn btn-main btn-sm" onclick="irA('CARGA')">Ver</button></div>`;
+}
+function htmlPendientesCarga(tab) {
+  const todos = entregasCarga().sort((a, b) => msDe(b) - msDe(a));
+  const pend = todos.filter(m => m.entregaCarga.estado === 'PENDIENTE').sort((a, b) => msDe(a) - msDe(b));
+  const ult = todos.filter(m => m.entregaCarga.estado !== 'PENDIENTE').slice(0, 5);
+  if (tab === 'CARGA') return pend.length ? `<div class="card" style="border:2px solid var(--amber)"><h2 style="color:var(--amber)">🔔 Entregas de P. terminado por confirmar (${pend.length})</h2>
+      <p class="hint">Cuenta producto por producto y confirma lo que recibiste. Solo lo confirmado se puede cargar al camión.</p>${pend.map(m => htmlMov(m)).join('')}</div>` : '';
+  return `${pend.length ? `<div class="card"><h2>⏳ Esperando confirmación de Carga (${pend.length})</h2>${pend.map(m => htmlMov(m)).join('')}</div>` : ''}
+    ${ult.length ? `<div class="card"><h2>Últimas entregas confirmadas por Carga</h2>${ult.map(m => htmlMov(m)).join('')}</div>` : ''}`;
+}
+function htmlStockCarga(st) {
+  const nombres = [...new Set([...S.productos.map(p => p.nombre), ...Object.keys(st.cg)])].sort();
+  const total = nombres.reduce((a, n) => a + (st.cg[n]?.stock || 0), 0);
+  return `<div class="kpis"><div class="kpi" style="border-color:var(--e4)"><span>Unidades en Carga (sin cargar)</span><b>${num(total)}</b></div></div>
+    <div class="card"><h2>Producto en Carga</h2><p class="hint">En Carga = lo que Carga recibió de P. terminado (confirmado) − cargado a camiones + devuelto por los asesores.</p>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Recibido</th><th class="n">Cargado</th><th class="n">Devuelto</th><th class="n">En Carga</th></tr></thead><tbody>
+      ${nombres.map(n => { const s = st.cg[n] || { rec: 0, carga: 0, dev: 0, stock: 0 };
+        return `<tr class="${s.stock < 0 ? 'low' : ''}"><td><b>${esc(n)}</b></td><td class="n">${num(s.rec)}</td><td class="n">${num(s.carga)}</td><td class="n">${num(s.dev)}</td><td class="n" style="font-weight:800;color:${s.stock < 0 ? 'var(--red)' : 'var(--text)'}">${num(s.stock)}</td></tr>`; }).join('')}
+      </tbody></table></div></div>`;
+}
+let _cgAbierto = null;
+function abrirConfirmarCarga(id) {
+  const m = S.movs.find(x => x._id === id); if (!m) return;
+  if (!puedeConfirmarCarga(m)) { toast('Esta entrega ya fue confirmada o no te corresponde.'); return; }
+  _cgAbierto = id;
+  const filas = (m.items || []).map((i, k) => `<tr data-k="${k}"><td>${esc(i.nombre)}</td><td class="n"><b>${num(i.cantidad)}</b></td>
+    <td class="n"><input class="in" type="number" inputmode="numeric" min="0" step="1" style="width:70px;padding:6px;text-align:right" data-rec value="${Number(i.cantidad) || 0}" oninput="recalcCarga()"></td>
+    <td class="n"><input class="in" type="number" inputmode="numeric" min="0" step="1" style="width:70px;padding:6px;text-align:right" data-dan placeholder="0" oninput="recalcCarga()"></td>
+    <td class="n" data-dif>✓</td></tr>`).join('');
+  openModal(`<h3>✔ Confirmar lo recibido de P. terminado</h3>
+    <div class="mov-meta">Fecha: <b>${fmtFecha(m.fecha)}</b> ${fmtHora(msDe(m))} · N° ${esc(m._id.slice(0, 8).toUpperCase())}<br>Entregó P. terminado: <b>${esc(m.creadoPorNombre || '-')}</b>${m.nota ? '<br>Obs.: ' + esc(m.nota) : ''}</div>
+    <div class="msg info">Cuenta cada producto. En <b>Recibido</b> pon lo que llegó en buen estado y en <b>Dañado</b> lo que llegó roto. Solo lo recibido entra a Carga y se puede cargar al camión.</div>
+    <div class="tbl-wrap"><table class="tbl" id="tblCG"><thead><tr><th>Producto</th><th class="n">Entregado</th><th class="n">Recibido</th><th class="n">Dañado</th><th class="n">Cuadre</th></tr></thead><tbody>${filas}</tbody></table></div>
+    <div id="resCG"></div>
+    <label class="lbl">Observación <span id="obsReqCG" class="hint"></span></label><textarea class="in" id="notaCG" style="text-transform:uppercase" placeholder="Ej. 2 BOTELLONES ROTOS"></textarea>
+    <div class="actions"><button class="btn btn-out" style="flex:1" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-main" style="flex:2" id="btnCG" onclick="guardarConfirmCarga('${id}')">Aceptar y confirmar</button></div>`);
+  recalcCarga();
+}
+function leerTablaCarga() {
+  return [...document.querySelectorAll('#tblCG tbody tr')].map(tr => ({ k: Number(tr.dataset.k), tr,
+    rec: Math.max(0, Math.floor(Number(tr.querySelector('[data-rec]').value) || 0)),
+    dan: Math.max(0, Math.floor(Number(tr.querySelector('[data-dan]').value) || 0)) }));
+}
+function recalcCarga() {
+  const m = S.movs.find(x => x._id === _cgAbierto); if (!m || !$('#btnCG')) return;
+  let falt = 0, dan = 0, exceso = 0;
+  leerTablaCarga().forEach(r => {
+    const env = Number(m.items[r.k].cantidad) || 0, dif = env - r.rec - r.dan, cel = r.tr.querySelector('[data-dif]');
+    dan += r.dan;
+    if (dif === 0) cel.innerHTML = '<span style="color:var(--ok);font-weight:800">✓</span>';
+    else if (dif > 0) { falt += dif; cel.innerHTML = `<span style="color:var(--red);font-weight:800">faltan ${num(dif)}</span>`; }
+    else { exceso += -dif; cel.innerHTML = `<span style="color:var(--red);font-weight:800">sobran ${num(-dif)}</span>`; }
+  });
+  $('#resCG').innerHTML = exceso ? '<div class="msg err">Recibido + dañado no puede ser mayor a lo entregado. Corrige las cantidades.</div>'
+    : (falt || dan) ? `<div class="msg err">NO COINCIDE con lo que entregó P. terminado. ${dan ? `Dañado: <b>${num(dan)}</b>. ` : ''}${falt ? `Faltan: <b>${num(falt)}</b>. ` : ''}Quedará registrado como <b>recibido con diferencia</b> y P. terminado lo verá.</div>`
+    : '<div class="msg ok">Todo cuadra con lo entregado.</div>';
+  $('#obsReqCG').textContent = (falt || dan) ? '(obligatoria)' : '';
+  $('#btnCG').disabled = exceso > 0;
+}
+function guardarConfirmCarga(id) {
+  const m = S.movs.find(x => x._id === id); if (!m || !puedeConfirmarCarga(m)) return closeModal();
+  const nota = upper($('#notaCG')?.value, 300), recibido = {}, danado = {}, faltante = {};
+  let totRec = 0, totDan = 0, totFalt = 0;
+  const detalle = [];
+  for (const r of leerTablaCarga()) {
+    const it = m.items[r.k], env = Number(it.cantidad) || 0, dif = env - r.rec - r.dan;
+    if (dif < 0) return alert(`${it.nombre}: recibido + dañado (${r.rec + r.dan}) es mayor a lo entregado (${env}).`);
+    recibido[it.nombre] = r.rec; totRec += r.rec;
+    if (r.dan) { danado[it.nombre] = r.dan; totDan += r.dan; }
+    if (dif) { faltante[it.nombre] = dif; totFalt += dif; }
+    if (dif || r.dan) detalle.push(`• ${it.nombre}: entregó ${env}, recibiste ${r.rec}${r.dan ? ', dañado ' + r.dan : ''}${dif ? ', faltan ' + dif : ''}`);
+  }
+  if ((totDan || totFalt) && !nota) return alert('Escribe una observación: explica qué llegó dañado o qué faltó.');
+  const resumen = `Recibido en buen estado (entra a Carga): ${num(totRec)}` + (totDan ? `\nDañado: ${num(totDan)}` : '') + (totFalt ? `\nFaltante: ${num(totFalt)}` : '') + (detalle.length ? '\n\nNO COINCIDE:\n' + detalle.join('\n') : '');
+  if (!confirm('¿Aceptas lo recibido de P. terminado?\n\n' + resumen)) return;
+  db.collection('bodMovimientos').doc(id).update({
+    'entregaCarga.estado': (totDan || totFalt) ? 'CON_DIFERENCIA' : 'CONFIRMADA',
+    'entregaCarga.recibido': recibido, 'entregaCarga.danado': danado, 'entregaCarga.faltante': faltante,
+    'entregaCarga.totalRecibido': totRec, 'entregaCarga.totalDanado': totDan, 'entregaCarga.totalFaltante': totFalt,
+    'entregaCarga.nota': nota, 'entregaCarga.fechaConfirmacion': hoy(),
+    'entregaCarga.confirmadoPor': S.user.uid, 'entregaCarga.confirmadoPorNombre': S.nombre, 'entregaCarga.confirmadoEn': TS(), 'entregaCarga.confirmadoLocal': Date.now()
+  }).catch(e => alert('❌ No se guardó la confirmación: ' + (e.code === 'permission-denied'
+    ? 'esta entrega ya fue confirmada desde otro celular, o faltan publicar las reglas de Firestore (P. terminado → Carga). Revisa el historial.' : e.message)));
+  closeModal();
+  openModal(`<h3>✓ Recibido de P. terminado</h3>
+    <div class="msg ${totDan || totFalt ? 'warn' : 'ok'}">Entraron <b>${num(totRec)}</b> unidad(es) a Carga y ya puedes cargarlas al camión.${totDan ? ` Dañado: ${num(totDan)}.` : ''}${totFalt ? ` Faltante: ${num(totFalt)}.` : ''}</div>
+    <div class="actions"><button class="btn btn-out" style="flex:1" onclick="closeModal();imprimirMovPDF('${id}')">📄 Comprobante PDF</button>
+      <button class="btn btn-main" style="flex:1" onclick="closeModal()">Listo</button></div>`);
+}
+
 /* Pantalla 3 · P. terminado */
-function renderTerminado() {
+function renderTerminado(seg = '') {
   const e = ETAPAS.TERMINADO, todos = enviosPT();
   const pend = todos.filter(m => m.envioPT.estado === 'PENDIENTE').sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || msDe(a) - msDe(b));
   const hechos = todos.filter(m => m.envioPT.estado !== 'PENDIENTE').sort((a, b) => (b.envioPT.confirmadoLocal || 0) - (a.envioPT.confirmadoLocal || 0)).slice(0, 15);
@@ -1442,6 +1580,7 @@ function renderTerminado() {
   return `${dirHtml}<div class="card">
     <div class="step-head"><div class="step-num" style="background:var(--${e.c}bg);color:var(--${e.c})">${esc(e.n)}</div>
       <div><h2>${esc(e.titulo)}</h2><p>${esc(e.desc)}</p></div></div>
+    ${seg}
     <div class="msg info">El producto terminado entra solo con lo que confirmas de los envíos de Producción. Lo aceptado también suma al Inventario del dashboard.</div></div>
   ${pend.length ? `<div class="card" style="border:2px solid var(--amber)"><h2 style="color:var(--amber)">🔔 Envíos de Producción por confirmar (${pend.length})</h2>
       <p class="hint">Cuenta producto por producto y confirma lo que recibiste en buen estado, lo dañado y lo que faltó.</p>${pend.map(m => htmlMov(m)).join('')}</div>`
