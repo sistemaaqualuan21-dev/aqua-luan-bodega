@@ -1,5 +1,5 @@
 /* Aqua Luan Bodega — service worker. Sube CACHE_NAME en cada versión nueva. */
-const CACHE_NAME = 'luan-bodega-v3.3.35';
+const CACHE_NAME = 'luan-bodega-v3.3.36';
 const APP_SHELL = ['./', './index.html', './app.js?v=3.3.35', './manifest.json', './logo-luanaqua.png'];
 const CDN = [
   'https://www.gstatic.com/firebasejs/12.11.0/firebase-app-compat.js',

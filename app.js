@@ -309,12 +309,12 @@ function calcularStock() {
         /* Las cargas/devoluciones nuevas (area 'CARGA') usan el stock de Carga; las ANTERIORES (area 'TERMINADO') siguen descontando de P. terminado como antes */
         case 'CARGA': if (m.area === 'CARGA') C(it.nombre).carga += q; else P(it.nombre).carga += q; break;
         case 'DEVOLUCION': if (m.area === 'CARGA') C(it.nombre).dev += q; else P(it.nombre).dev += q; break;
-        case 'ENTREGA_CARGA': P(it.nombre).ent += q; if (m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE') C(it.nombre).rec += Number(m.entregaCarga.recibido?.[it.nombre]) || 0; break; /* [P.T.→CARGA] sale de P.T. al entregar; entra a Carga al confirmar */
+        case 'ENTREGA_CARGA': if (!m.producido) P(it.nombre).ent += q; /* [PROD→CARGA] lo producido va directo a Carga: no pasa por el stock de P. terminado */ if (m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE') C(it.nombre).rec += Number(m.entregaCarga.recibido?.[it.nombre]) || 0; break; /* [P.T.→CARGA] sale de P.T. al entregar; entra a Carga al confirmar */
         case 'DANO': if (m.area === 'INSUMOS') I(it.id).dano += q; else if (m.area === 'ENVASES') E(it.nombre).dano += q; else if (m.area === 'LINEA') L(it.id).dano += q; /* [PROD. DIARIO] */ else P(it.nombre).dano += q; break;
         case 'AJUSTE': if (m.area === 'INSUMOS') I(it.id).aj += q; else if (m.area === 'ENVASES') E(it.nombre).aj += q; else if (m.area === 'LINEA') L(it.id).aj += q; else P(it.nombre).aj += q; break;
       }
     }
-    if (m.etapa === 'PRODUCIDO') for (const c of (m.consumo || [])) L(c.id).cons += Number(c.cantidad) || 0; /* [PRODUCCIÓN→PT] */
+    if (m.etapa === 'PRODUCIDO' || (m.etapa === 'ENTREGA_CARGA' && m.producido)) for (const c of (m.consumo || [])) L(c.id).cons += Number(c.cantidad) || 0; /* [PRODUCCIÓN→PT] */
   }
   Object.values(lin).forEach(s => s.stock = Math.round((s.rec - s.cons + s.aj - s.dano) * 10000) / 10000);
   Object.values(ins).forEach(s => s.stock = s.rec - s.prod - s.dano - s.perd + s.aj); /* [ENTREGA] − pérdida */
@@ -499,7 +499,7 @@ function renderInicio() {
   const tot = et => deHoy.filter(m => m.etapa === et).reduce((a, m) => a + (Number(m.totalUnidades) || 0), 0);
   /* [TERMINADO-HOY] desglose por producto de lo producido hoy (mismos nombres del catálogo de productos) */
   const prodHoy = {};
-  for (const m of deHoy) if (m.etapa === 'TERMINADO' || m.etapa === 'PRODUCIDO') for (const it of (m.items || [])) prodHoy[it.nombre] = (prodHoy[it.nombre] || 0) + (Number(it.cantidad) || 0);
+  for (const m of deHoy) if (m.etapa === 'TERMINADO' || m.etapa === 'PRODUCIDO' || (m.etapa === 'ENTREGA_CARGA' && m.producido)) for (const it of (m.items || [])) prodHoy[it.nombre] = (prodHoy[it.nombre] || 0) + (Number(it.cantidad) || 0);
   const detProd = Object.entries(prodHoy).filter(([, q]) => q > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'es'))
     .map(([n, q]) => `${esc(n)}: <b>${num(q)}</b>`).join(' · ');
   const bajos = itemsDeArea('INSUMOS', st).filter(i => i.minimo > 0 && i.stock <= i.minimo);
@@ -527,7 +527,7 @@ function renderInicio() {
   <div class="kpis">
     <div class="kpi" style="border-color:var(--e1)"><span>Recibido hoy</span><b>${num(tot('RECEPCION'))}</b><small>unidades de insumos</small></div>
     <div class="kpi" style="border-color:var(--e2)"><span>A producción hoy</span><b>${num(tot('PRODUCCION'))}</b><small>unidades de insumos</small></div>
-    <div class="kpi" style="border-color:var(--e3)"><span>Terminado hoy</span><b>${num(tot('TERMINADO') + tot('PRODUCIDO'))}</b><small>producidos hoy</small>${detProd ? `<small style="display:block;margin-top:4px;line-height:1.4">${detProd}</small>` : ''}</div>
+    <div class="kpi" style="border-color:var(--e3)"><span>Terminado hoy</span><b>${num(tot('TERMINADO') + tot('PRODUCIDO') + deHoy.filter(m => m.etapa === 'ENTREGA_CARGA' && m.producido).reduce((a, m) => a + (Number(m.totalUnidades) || 0), 0))}</b><small>producidos hoy</small>${detProd ? `<small style="display:block;margin-top:4px;line-height:1.4">${detProd}</small>` : ''}</div>
     <div class="kpi" style="border-color:var(--e4)"><span>Cargado hoy</span><b>${num(tot('CARGA') - tot('DEVOLUCION'))}</b><small>neto (carga − devolución)</small></div>
     <div class="kpi" style="border-color:var(--ev)"><span>Envases recuperados hoy</span><b>${num(tot('RETORNO_ENVASE'))}</b><small>préstamos devueltos</small></div>
     <div class="kpi" style="border-color:var(--ed)"><span>Daños hoy</span><b>${num(tot('DANO'))}</b><small>unidades</small></div>
@@ -550,16 +550,18 @@ function cfgDe(tab) {
       return { key: 'RECEPCION', etapa: 'RECEPCION', area: 'INSUMOS', limitar: false, factura: true, campos: ['proveedor', 'documento', 'fecha', 'nota'], seg: segR };
     }
     case 'PRODUCCION': {
-      const segP = { modo: 'PRODUCCION', ops: [['INSUMOS', 'Insumos'], ['PRODUCIR', '➜ Enviar a P. terminado']] };
-      /* [PRODUCCIÓN→PT] Producción registra lo fabricado; la materia prima se descuenta sola según la receta */
-      if (S.modo.PRODUCCION === 'PRODUCIR') return { key: 'PRODUCIR', etapa: 'PRODUCIDO', area: 'TERMINADO', limitar: false, produce: true, campos: ['fecha', 'nota'], seg: segP };
+      /* [PROD→CARGA] Producción ya no envía a P. terminado: P. terminado registra lo producido y lo envía directo a Carga */
+      const segP = { modo: 'PRODUCCION', ops: [['INSUMOS', 'Insumos']] };
+      if (S.modo.PRODUCCION === 'PRODUCIR') S.modo.PRODUCCION = 'INSUMOS';
       const env = S.modo.PRODUCCION === 'ENVASES';
       return { key: env ? 'PRODUCCION_ENV' : 'PRODUCCION', etapa: 'PRODUCCION', area: env ? 'ENVASES' : 'INSUMOS', limitar: true,
         campos: !env && requiereAvisoRecepcion() ? ['autoriza', 'motivoSalida', 'directoPT', 'fecha', 'nota'] : ['fecha', 'nota'],
         seg: segP };
     }
     case 'TERMINADO': { /* [P.T.→CARGA] recibir de Producción (confirmar) o entregar a Carga */
-      const segT = { modo: 'TERMINADO', ops: [['RECIBIR', 'Recibir de Producción'], ['ENTREGAR', '➜ Entregar a Carga']] };
+      const segT = { modo: 'TERMINADO', ops: [['RECIBIR', 'Recibir de Producción'], ['ENTREGAR', '➜ Entregar a Carga'], ['PRODUCIR_CARGA', '➜ Enviar producción a Carga']] };
+      /* [PROD→CARGA] P. terminado registra lo producido (la materia prima se descuenta sola según la receta) y lo envía directo a Carga, que confirma */
+      if (S.modo.TERMINADO === 'PRODUCIR_CARGA') return { key: 'PRODUCIR_CARGA', etapa: 'ENTREGA_CARGA', area: 'TERMINADO', limitar: false, produce: true, entregaCarga: true, aCarga: true, campos: ['fecha', 'nota'], seg: segT };
       if (S.modo.TERMINADO === 'ENTREGAR') return { key: 'ENTREGA_CARGA', etapa: 'ENTREGA_CARGA', area: 'TERMINADO', limitar: true, entregaCarga: true, campos: ['fecha', 'nota'], seg: segT };
       return { key: 'TERM_RECIBIR', etapa: 'TERMINADO', area: 'TERMINADO', limitar: false, recibirPT: true, campos: [], seg: segT };
     }
@@ -714,8 +716,10 @@ function campoHTML(c, f, campo) {
 }
 function htmlFormulario(tab) {
   const c = cfgDe(tab), f = estadoForm(c.key), st = calcularStock();
-  const e = c.envio ? { ...ETAPAS.PRODUCCION, n: '➜', titulo: 'Enviar a producción', desc: 'Recepción entrega insumos a la línea de producción. Producción confirmará producto por producto lo que recibe.' } : ETAPAS[c.etapa];
-  let avisoProd = c.produce ? `<div class="msg info">Escribe cuántas unidades de cada producto terminado hiciste. La materia prima se descuenta <b>sola</b> según los insumos de productos, de lo que tienes en producción. El envío queda <b>pendiente</b> hasta que Producto terminado lo confirme.</div>` : ''; /* [PRODUCCIÓN→PT] */
+  const e = c.envio ? { ...ETAPAS.PRODUCCION, n: '➜', titulo: 'Enviar a producción', desc: 'Recepción entrega insumos a la línea de producción. Producción confirmará producto por producto lo que recibe.' }
+    : c.aCarga ? { ...ETAPAS.ENTREGA_CARGA, n: '3➜4', titulo: 'Producción → Carga', desc: 'Escribe cuántos productos terminados se hicieron. La materia prima se descuenta sola según los insumos de productos y el producto va directo a Carga.' } /* [PROD→CARGA] */
+    : ETAPAS[c.etapa];
+  let avisoProd = c.produce ? `<div class="msg info">Escribe cuántas unidades de cada producto terminado hiciste. La materia prima se descuenta <b>sola</b> según los insumos de productos, de lo que tienes en producción. El envío queda <b>pendiente</b> hasta que ${c.aCarga ? 'Carga' : 'Producto terminado'} lo confirme.</div>` : ''; /* [PRODUCCIÓN→PT] */
   const items = itemsDeArea(c.area, st);
   let aviso = '';
   if (c.etapa === 'CARGA') aviso = `<div class="msg info">Solo puedes cargar lo que P. terminado te <b>entregó y tú confirmaste</b>. Los envases vacíos de CAMBIO <b>no</b> se registran.</div>`;
@@ -997,8 +1001,8 @@ function revisar(tab) {
   const sacaSolo = !c.envio && c.etapa === 'PRODUCCION' && c.area === 'INSUMOS' && requiereAvisoRecepcion();
   if (sacaSolo) avisoDev += `<div class="msg warn"><b>¿Está seguro que va a sacar estos productos de la bodega de Recepción?</b><br>Recepción recibirá un aviso para confirmar esta salida.</div>`;
   if (c.envio) avisoDev += `<div class="msg info">Producción deberá confirmar producto por producto lo que recibe. Quedará <b>pendiente</b> hasta entonces.</div>`;
-  if (c.produce) avisoDev += htmlConsumo(consumoDe(f.qty), st, false, f.qty) + `<div class="msg info">Quedará <b>pendiente</b> hasta que Producto terminado confirme lo que recibe.</div>`; /* [PRODUCCIÓN→PT] */
-  const txtBoton = sacaSolo ? 'Sí, sacar y avisar a Recepción' : c.envio ? 'Enviar a producción' : c.produce ? 'Enviar a P. terminado' : 'Confirmar y guardar';
+  if (c.produce) avisoDev += htmlConsumo(consumoDe(f.qty), st, false, f.qty) + `<div class="msg info">Quedará <b>pendiente</b> hasta que ${c.aCarga ? 'Carga' : 'Producto terminado'} confirme lo que recibe.</div>`; /* [PRODUCCIÓN→PT] */
+  const txtBoton = sacaSolo ? 'Sí, sacar y avisar a Recepción' : c.envio ? 'Enviar a producción' : c.aCarga ? 'Enviar a Carga' : c.produce ? 'Enviar a P. terminado' : 'Confirmar y guardar';
   openModal(`
     <h3>${tituloEnvio ? tituloEnvio : esc(e.n) + ' · ' + esc(e.titulo)}${c.etapa === 'DANO' || c.etapa === 'AJUSTE' || (c.etapa === 'PRODUCCION' && c.area === 'ENVASES') ? ' — ' + nombreArea(c.area) : ''}</h3>
     <div class="mov-meta">Fecha: <b>${fmtFecha(f.campos.fecha)}</b>
@@ -1039,7 +1043,8 @@ function confirmarGuardar(tab) {
   /* [PRODUCCIÓN→PT] Materia prima consumida (según receta) y envío pendiente de confirmar por P. terminado */
   if (c.produce) {
     doc.consumo = Object.entries(consumoDe(f.qty)).map(([id, q]) => { const i = S.insumos.find(x => x.id === id) || {}; return { id, nombre: i.nombre || id, categoria: i.categoria || '', cantidad: q }; });
-    doc.envioPT = { estado: 'PENDIENTE' };
+    if (c.aCarga) doc.producido = true; /* [PROD→CARGA] producido y enviado directo a Carga */
+    else doc.envioPT = { estado: 'PENDIENTE' };
   }
   if (c.entregaCarga) doc.entregaCarga = { estado: 'PENDIENTE' }; /* [P.T.→CARGA] Carga debe confirmar lo que recibe */
   if (c.campos.includes('asesor')) doc.ruta = f.campos.asesor;
@@ -1055,6 +1060,7 @@ function confirmarGuardar(tab) {
       (err.code === 'permission-denied' ? 'Tu usuario no tiene permiso para esta etapa, o faltan publicar las reglas de Firestore.' : err.message));
   });
   sincronizarDashboard(ref.id, doc, false);
+  if (doc.producido) sincronizarPT(ref.id, Object.fromEntries(items.map(i => [i.nombre, i.cantidad])), doc.fecha, false); /* [PROD→CARGA] lo producido entra al Inventario del dashboard */
 
   /* Limpia el formulario y muestra comprobante (funciona igual sin internet) */
   S.form[c.key] = { qty: {}, campos: { fecha: f.campos.fecha, motivo: f.campos.motivo, asesor: c.etapa === 'CARGA' || c.etapa === 'DEVOLUCION' ? '' : undefined }, q: '' };
@@ -1065,6 +1071,7 @@ function confirmarGuardar(tab) {
     <div class="mov-meta">${esc(c.envio ? 'Envío a producción' : ETAPAS[c.etapa].titulo)} · ${items.length} ítem(s)${doc.totalUnidades ? ' · ' + num(doc.totalUnidades) + ' unidades' : ''}${doc.valorTotal !== undefined ? ' · Total: <b>' + money(doc.valorTotal) + '</b>' : ''}${doc.ruta ? '<br>Asesor: <b>' + esc(doc.ruta) + '</b>' : ''}</div>
     ${doc.entrega ? `<div class="msg info">${doc.entrega.origen === 'RECEPCION' ? 'Queda pendiente hasta que Producción confirme lo que recibió.' : (doc.entrega.destino === 'TERMINADO' ? 'Recepción recibirá un aviso. Luego confirmas tú lo que retiraste y, al final, entra directo a Producto terminado.' : 'Recepción recibirá un aviso para confirmar esta salida. Luego confirmas tú lo que retiraste.')}</div>` : ''}
     ${doc.envioPT ? `<div class="msg info">Enviado a Producto terminado. Queda pendiente hasta que lo confirme.</div>` : ''}
+    ${doc.producido ? `<div class="msg info">Enviado a Carga. Queda pendiente hasta que Carga lo confirme.</div>` : ''}
     <div class="actions"><button class="btn btn-out" style="flex:1" onclick="elegirImpresion('${ref.id}')">🖨 Imprimir comprobante</button>
       <button class="btn btn-main" style="flex:1" onclick="closeModal()">Listo</button></div>`);
 }
@@ -1164,6 +1171,7 @@ function htmlMov(m, sinAcciones) {
     m.envioPT?.confirmadoPorNombre ? `Recibió P. terminado: <b>${esc(m.envioPT.confirmadoPorNombre)}</b>${m.envioPT.nota ? ' (' + esc(m.envioPT.nota) + ')' : ''}` : '', /* [PRODUCCIÓN→PT] */
     m.motivo ? `Motivo: <b>${esc(m.motivo)}</b>` : '',
     m.entrega?.autorizadoPor ? `Autorizó: <b>${esc(m.entrega.autorizadoPor)}</b> (${esc(m.entrega.motivoSalida || '')})` : '',
+    m.producido ? `<b style="color:var(--ok)">➜ PRODUCIDO, DIRECTO A CARGA</b>` : '', /* [PROD→CARGA] */
     m.entrega?.destino === 'TERMINADO' ? `<b style="color:var(--ok)">➜ DIRECTO A P. TERMINADO</b>${m.entrega.estado === 'CONFIRMADA' ? '' : ' (entra al confirmar Recepción)'}` : '',
     `Por: <b>${esc(m.creadoPorNombre || '-')}</b>`,
     m.nota ? `Obs.: ${esc(m.nota)}` : '',
@@ -1172,7 +1180,8 @@ function htmlMov(m, sinAcciones) {
   ].filter(Boolean).join(' · ');
   const ptC = m.etapa === 'PRODUCIDO' && m.envioPT && m.envioPT.estado !== 'PENDIENTE' ? m.envioPT : null; /* [PRODUCCIÓN→PT] */
   const ecC = m.etapa === 'ENTREGA_CARGA' && m.entregaCarga && m.entregaCarga.estado !== 'PENDIENTE' ? m.entregaCarga : null; /* [P.T.→CARGA] */
-  const chips = m.etapa === 'ENTREGA_CARGA' ? (m.items || []).map(i => `<span class="chip">${esc(i.nombre)}: ${num(i.cantidad)}${ecC && (Number(ecC.recibido?.[i.nombre]) || 0) !== Number(i.cantidad) ? ' → recibió ' + num(ecC.recibido?.[i.nombre] || 0) : ''}</span>`).join('')
+  const chips = m.etapa === 'ENTREGA_CARGA' ? (m.items || []).map(i => `<span class="chip">${esc(i.nombre)}: ${num(i.cantidad)}${ecC && (Number(ecC.recibido?.[i.nombre]) || 0) !== Number(i.cantidad) ? ' → recibió ' + num(ecC.recibido?.[i.nombre] || 0) : ''}</span>`).join('') +
+    (m.producido && (m.consumo || []).length ? `<div style="flex-basis:100%;font-size:11px;color:var(--muted);font-weight:700;margin-top:4px">Materia prima consumida:</div>` + m.consumo.map(x => `<span class="chip" style="opacity:.8">${esc((x.categoria || '').slice(0, 3))} · ${esc(x.nombre)}: ${num(x.cantidad)}</span>`).join('') : '') /* [PROD→CARGA] */
     : m.etapa === 'PRODUCIDO' ? (m.items || []).map(i => `<span class="chip">${esc(i.nombre)}: ${num(i.cantidad)}${ptC && (Number(ptC.recibido?.[i.nombre]) || 0) !== Number(i.cantidad) ? ' → recibió ' + num(ptC.recibido?.[i.nombre] || 0) : ''}</span>`).join('') +
     ((m.consumo || []).length ? `<div style="flex-basis:100%;font-size:11px;color:var(--muted);font-weight:700;margin-top:4px">Materia prima consumida:</div>` + m.consumo.map(x => `<span class="chip" style="opacity:.8">${esc((x.categoria || '').slice(0, 3))} · ${esc(x.nombre)}: ${num(x.cantidad)}</span>`).join('') : '')
     : (m.items || []).map(i => `<span class="chip">${i.categoria ? esc(i.categoria.slice(0, 3)) + ' · ' : ''}${esc(i.nombre)}: ${m.etapa === 'AJUSTE' ? (i.cantidad > 0 ? '+' : '') : ''}${num(i.cantidad)}${i.precioUnitario ? ' × ' + precioTxt(i.precioUnitario) + ivaTxt(i) + ' = ' + money(i.total) : ''}</span>`).join('');
@@ -1244,7 +1253,7 @@ function pedirAnular(id) {
     if (neg.length) avisoNeg = `<div class="msg err">Al anular, quedarían en negativo: ${neg.map(i => esc(i.nombre)).join(', ')} (esa mercadería ya salió). Revisa antes de continuar.</div>`;
   }
   openModal(`<h3>Anular movimiento</h3>${htmlMov(m, true)}${avisoNeg}
-    <div class="msg warn">El registro no se borra: queda marcado como ANULADO y deja de contar en el stock.${['TERMINADO', 'DANO', 'AJUSTE'].includes(m.etapa) && m.area === 'TERMINADO' ? ' También se revierte en el Inventario del dashboard.' : ''}${m.etapa === 'PRODUCIDO' ? ' La materia prima consumida vuelve a producción' + (m.envioPT?.estado !== 'PENDIENTE' ? ' y lo recibido sale de P. terminado y del Inventario del dashboard.' : '.') : ''}</div>
+    <div class="msg warn">El registro no se borra: queda marcado como ANULADO y deja de contar en el stock.${['TERMINADO', 'DANO', 'AJUSTE'].includes(m.etapa) && m.area === 'TERMINADO' ? ' También se revierte en el Inventario del dashboard.' : ''}${m.etapa === 'PRODUCIDO' ? ' La materia prima consumida vuelve a producción' + (m.envioPT?.estado !== 'PENDIENTE' ? ' y lo recibido sale de P. terminado y del Inventario del dashboard.' : '.') : ''}${m.etapa === 'ENTREGA_CARGA' && m.producido ? ' La materia prima consumida vuelve a producción y lo producido sale del Inventario del dashboard.' : ''}</div>
     <label class="lbl">Motivo de la anulación *</label><input class="in" id="motAnular" style="text-transform:uppercase" placeholder="Ej. cantidad digitada mal">
     <div class="actions"><button class="btn btn-out" style="flex:1" onclick="closeModal()">Cancelar</button>
       <button class="btn btn-red" style="flex:1" onclick="anular('${id}')">Anular</button></div>`);
@@ -1256,6 +1265,7 @@ function anular(id) {
     .catch(e => alert('❌ No se pudo anular: ' + e.message));
   sincronizarDashboard(id, m, true);
   if (m.etapa === 'PRODUCIDO' && m.envioPT && m.envioPT.estado !== 'PENDIENTE') sincronizarPT(id, m.envioPT.recibido, m.envioPT.fechaConfirmacion || m.fecha, true); /* [PRODUCCIÓN→PT] */
+  if (m.etapa === 'ENTREGA_CARGA' && m.producido) sincronizarPT(id, Object.fromEntries((m.items || []).map(i => [i.nombre, i.cantidad])), m.fecha, true); /* [PROD→CARGA] */
   closeModal(); toast('Movimiento anulado');
 }
 
