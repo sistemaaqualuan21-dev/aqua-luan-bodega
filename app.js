@@ -1216,13 +1216,22 @@ function confirmarGuardar(tab) {
   else if (c.etapa === 'PRODUCCION' && c.area === 'INSUMOS' && requiereAvisoRecepcion()) doc.entrega = { origen: 'PRODUCCION', estado: 'PENDIENTE_RECEPCION', autorizadoPor: valorAutoriza(f), motivoSalida: valorMotivoSalida(f), ...(f.campos.directoPT ? { destino: 'TERMINADO' } : {}) };
 
   const ref = db.collection('bodMovimientos').doc();
-  ref.set(doc).catch(err => {
+  const errGuardar = err => {
     console.error(err);
     alert('❌ El servidor rechazó el registro ' + (ETAPAS[c.etapa].titulo) + ' del ' + fmtFecha(doc.fecha) + '.\n\n' +
       (err.code === 'permission-denied' ? 'Tu usuario no tiene permiso para esta etapa, o faltan publicar las reglas de Firestore.' : err.message));
-  });
-  sincronizarDashboard(ref.id, doc, false);
-  if (doc.producido) sincronizarPT(ref.id, Object.fromEntries(items.map(i => [i.nombre, i.cantidad])), doc.fecha, false); /* [PROD→CARGA] lo producido entra al Inventario del dashboard */
+  };
+  if (doc.producido) {
+    /* [PROD→CARGA] Registro + entrada al Inventario del dashboard en UNA sola operación (lote atómico):
+       si Firestore rechaza el registro, tampoco se graba la entrada al dashboard (no quedan entradas fantasma). */
+    const lote = db.batch();
+    lote.set(ref, doc);
+    agregarMovsPT(lote, ref.id, Object.fromEntries(items.map(i => [i.nombre, i.cantidad])), doc.fecha, false);
+    lote.commit().catch(errGuardar);
+  } else {
+    ref.set(doc).catch(errGuardar);
+    sincronizarDashboard(ref.id, doc, false);
+  }
 
   /* Limpia el formulario y muestra comprobante (funciona igual sin internet) */
   S.form[c.key] = { qty: {}, campos: { fecha: f.campos.fecha, motivo: f.campos.motivo, asesor: c.etapa === 'CARGA' || c.etapa === 'DEVOLUCION' ? '' : undefined }, q: '' };
