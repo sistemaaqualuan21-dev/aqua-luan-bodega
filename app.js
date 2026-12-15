@@ -105,9 +105,9 @@ const PROVEEDORES_BASE = ['ALL PLASTIC', 'AGRICOMINSA', 'HERMETICPLAST', 'MAYRA 
 /* ── Estado ──────────────────────────────────────────────────────────── */
 const S = {
   user: null, perfil: null, nombre: '', roles: [], esAdmin: false, soloLectura: false,
-  insumos: [], productos: [], movs: [], asesores: [], usuariosBod: [], proveedoresDB: [],
+  insumos: [], productos: [], movs: [], asesores: [], usuariosBod: [], proveedoresDB: [], pagosProv: [], errPagos: '', /* [CXP] pagos a proveedores */
   recetas: {}, recEdit: {}, /* [PRODUCCIÓN→PT] recetas por producto y borrador de edición (Admin) */
-  tab: 'inicio', form: {}, modo: { RECEPCION: 'PROVEEDOR', TERMINADO: 'RECIBIR', CARGA: 'CARGA', PRODUCCION: 'INSUMOS', DANO: 'INSUMOS', AJUSTE: 'INSUMOS', stock: 'INSUMOS', admin: 'USUARIOS' },
+  tab: 'inicio', form: {}, modo: { RECEPCION: 'PROVEEDOR', TERMINADO: 'RECIBIR', CARGA: 'CARGA', PRODUCCION: 'INSUMOS', DANO: 'INSUMOS', AJUSTE: 'INSUMOS', stock: 'INSUMOS', admin: 'USUARIOS', FACT: 'FACTURAS', cxpProv: '', cxpEstado: 'PENDIENTES' },
   cuadre: { fecha: '', cache: {}, cargando: false, error: '' },
   hist: { desde: '', hasta: '', etapa: '', q: '', limite: 40 },
   unsubs: [], firma: '', renderPendiente: false, errorReglas: false
@@ -237,6 +237,13 @@ function iniciarListeners() {
     S.proveedoresDB = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(p => p.nombre);
     programarRefresco();
   }, e => console.warn('listener proveedores', e.code)));
+  /* [CXP] Pagos a proveedores: los ve y registra Facturación (Oficina) y el administrador */
+  if (puede('FACTURACION')) {
+    S.unsubs.push(db.collection('bodPagosProveedores').onSnapshot({ includeMetadataChanges: true }, snap => {
+      S.pagosProv = snap.docs.map(d => ({ _id: d.id, _pend: d.metadata.hasPendingWrites, ...d.data() })); S.errPagos = '';
+      programarRefresco();
+    }, e => { console.warn('listener pagos proveedores', e.code); S.errPagos = e.code || 'error'; programarRefresco(); }));
+  }
   if (puede('CARGA') || S.esAdmin) {
     S.unsubs.push(db.collection('usuarios').where('esAdmin', '==', false).onSnapshot(snap => {
       S.asesores = snap.docs.map(d => d.data()).filter(u => u.ruta && u.esBodega !== true && u.esSecretaria !== true)
@@ -393,24 +400,26 @@ function renderFacturacion() {
   const editables = S.factEdit || (S.factEdit = {});
   const tarjeta = (m, edit) => {
     const f = m.factura || {};
-    /* [PRECIO AUTOMÁTICO] Si la línea aún no tiene precio, se toma el que el admin guardó en el catálogo (se puede cambiar) */
-    const precioCat = i => Number((S.insumos.find(x => x.id === i.id) || {}).precio) || 0;
-    const precioIni = i => i.precioUnitario > 0 ? i.precioUnitario : (precioCat(i) > 0 ? precioCat(i) : '');
+    /* [PRECIO POR PROVEEDOR] Si la línea aún no tiene precio, se toma el último precio facturado por ESE proveedor;
+       si ese proveedor nunca lo facturó, el del catálogo (se puede cambiar) */
+    const sug = i => precioSugerido(m.proveedor, i.id, m._id);
+    const precioIni = i => i.precioUnitario > 0 ? i.precioUnitario : (sug(i).precio > 0 ? sug(i).precio : '');
     const filas = (m.items || []).map((i, k) => `<div class="item" data-k="${k}" style="flex-wrap:wrap">
         <div class="nm">${esc(i.nombre)}${i.categoria ? `<small>${esc(i.categoria)}</small>` : ''}</div>
         <div class="qty" style="min-width:90px;justify-content:flex-end"><b style="font-size:16px">${num(i.cantidad)}</b>&nbsp;<small style="color:var(--muted)">unid.</small></div>
-        <div class="pr"><label>Precio por unidad $</label><input type="number" inputmode="decimal" min="0" step="any" data-f="precio" data-q="${Number(i.cantidad) || 0}" placeholder="0.00" value="${precioIni(i)}" oninput="calcFactura('${esc(m._id)}')"><small data-f="pu" style="color:var(--muted);font-weight:700;margin-left:6px">${precioIni(i) !== '' && Number(i.cantidad) > 0 ? '→ Línea $' + r2(precioIni(i) * Number(i.cantidad)).toFixed(2) : ''}</small>${!(i.precioUnitario > 0) && precioCat(i) > 0 ? '<small style="color:var(--e1);font-weight:700;margin-left:6px">precio del catálogo</small>' : ''}</div></div>`).join('');
+        <div class="pr"><label>Precio por unidad $</label><input type="number" inputmode="decimal" min="0" step="any" data-f="precio" data-q="${Number(i.cantidad) || 0}" data-id="${esc(i.id)}" data-man="${i.precioUnitario > 0 ? '1' : ''}" placeholder="0.00" value="${precioIni(i)}" oninput="this.dataset.man='1';calcFactura('${esc(m._id)}')"><small data-f="pu" style="color:var(--muted);font-weight:700;margin-left:6px">${precioIni(i) !== '' && Number(i.cantidad) > 0 ? '→ Línea $' + r2(precioIni(i) * Number(i.cantidad)).toFixed(2) : ''}</small><small data-f="src">${i.precioUnitario > 0 ? '' : etiquetaPrecio(sug(i))}</small></div></div>`).join('');
     return `<div class="mov" id="fac_${esc(m._id)}">
       <div class="mov-top"><span class="badge" style="background:var(--e1bg);color:var(--e1)">${edit ? 'Corrigiendo' : 'Pendiente de factura'}</span><span class="when">${fmtFecha(m.fecha)} ${fmtHora(msDe(m))}</span></div>
       <div class="mov-meta">Recibió: <b>${esc(m.creadoPorNombre || '-')}</b> · ${num(m.totalUnidades)} unidades${m.nota ? ' · Obs.: ' + esc(m.nota) : ''}</div>
       <div class="grid2" style="margin:8px 0">
-        <div><label class="lbl">Proveedor * (confirma o corrige)</label><input class="in" style="text-transform:uppercase" data-f="prov" list="provDL" value="${esc(m.proveedor || '')}" placeholder="Proveedor"></div>
+        <div><label class="lbl">Proveedor * (confirma o corrige)</label><input class="in" style="text-transform:uppercase" data-f="prov" list="provDL" value="${esc(m.proveedor || '')}" placeholder="Proveedor" onchange="provFacturaCambio('${esc(m._id)}')"></div>
         <div><label class="lbl">Guía / factura N° * (confirma o corrige)</label><input class="in" style="text-transform:uppercase" data-f="doc" value="${esc(m.documento || '')}" placeholder="Obligatorio"></div>
       </div>
       <div style="margin:8px 0">${filas}</div>
       <label style="display:flex;gap:8px;align-items:center;font-size:13px;font-weight:700;margin:8px 0"><input type="checkbox" data-f="conf" ${edit ? 'checked' : ''} onchange="calcFactura('${esc(m._id)}')"> Confirmo que las cantidades coinciden con la factura</label>
       <div class="grid2">
         <div><label class="lbl">IVA de la factura</label><div class="in" style="display:flex;align-items:center;font-weight:800">${IVA_FACTURA} % (fijo)</div></div>
+        <div><label class="lbl">Fecha de vencimiento de la deuda *</label><input class="in" type="date" data-f="vence" value="${esc(f.vence || sumarDias(m.fecha, plazoDeProveedor(m.proveedor, m._id)))}" data-man="${f.vence ? '1' : ''}" oninput="this.dataset.man='1'"></div>
         <div><label class="lbl">VALOR TOTAL de la factura (con IVA) $</label><input class="in" type="number" inputmode="decimal" min="0" step="any" data-f="total" placeholder="0.00" value="${edit && f.totalFactura !== undefined ? f.totalFactura : ''}" data-man="${edit && f.totalFactura !== undefined ? '1' : ''}" oninput="this.dataset.man=this.value===''?'':'1';calcFactura('${esc(m._id)}')"></div>
       </div>
       <div class="msg" data-f="dif" style="background:var(--soft);color:var(--muted)">Escribe los precios por unidad y el total para comparar.</div>
@@ -419,11 +428,13 @@ function renderFacturacion() {
   };
   const hecha = m => { const f = m.factura || {}; return `<div class="mov">
       <div class="mov-top"><span class="badge" style="background:var(--okbg);color:var(--ok)">✓ Completada</span><span class="when">${fmtFecha(m.fecha)}</span></div>
-      <div class="mov-meta">Proveedor: <b>${esc(m.proveedor || '-')}</b>${m.documento ? ' · Doc: <b>' + esc(m.documento) + '</b>' : ''}<br>Subtotal ${money(f.subtotal)} · IVA ${num(f.ivaPct)}% (${money(f.iva)}) · <b>Total factura ${money(f.totalFactura)}</b>${Math.abs(f.diferencia || 0) > 0.009 ? ' · <span style="color:var(--amber)">Diferencia ' + money(f.diferencia) + '</span>' : ''}<br>Completó: ${esc(f.completadoPorNombre || '-')}</div>
+      <div class="mov-meta">Proveedor: <b>${esc(m.proveedor || '-')}</b>${m.documento ? ' · Doc: <b>' + esc(m.documento) + '</b>' : ''}<br>Subtotal ${money(f.subtotal)} · IVA ${num(f.ivaPct)}% (${money(f.iva)}) · <b>Total factura ${money(f.totalFactura)}</b>${f.vence ? ' · Vence: <b>' + fmtFecha(f.vence) + '</b>' : ''}${Math.abs(f.diferencia || 0) > 0.009 ? ' · <span style="color:var(--amber)">Diferencia ' + money(f.diferencia) + '</span>' : ''}<br>Completó: ${esc(f.completadoPorNombre || '-')}</div>
       <div class="actions"><button class="btn btn-out btn-sm" onclick="S.factEdit['${esc(m._id)}']=true;renderMain()">Corregir</button></div></div>`; };
   /* [PRECIO AUTOMÁTICO] Con los precios del catálogo ya escritos, recalcula líneas y comparación apenas se pinta la pantalla */
   setTimeout(() => pend.concat(hechas.filter(m => editables[m._id])).forEach(m => { try { calcFactura(m._id); } catch (e) {} }), 0);
-  return `<datalist id="provDL">${listaProveedores().map(n => `<option value="${esc(n)}">`).join('')}</datalist><div class="card"><h2>$ Facturación</h2>
+  const segF = `<div class="seg" style="margin-bottom:12px"><button class="${S.modo.FACT !== 'PAGOS' ? 'on' : ''}" onclick="setModo('FACT','FACTURAS')">Facturas por completar${pend.length ? ' (' + pend.length + ')' : ''}</button><button class="${S.modo.FACT === 'PAGOS' ? 'on' : ''}" onclick="setModo('FACT','PAGOS')">💵 Pagos a proveedores</button></div>`; /* [CXP] */
+  if (S.modo.FACT === 'PAGOS') return segF + renderPagosProv();
+  return segF + `<datalist id="provDL">${listaProveedores().map(n => `<option value="${esc(n)}">`).join('')}</datalist><div class="card"><h2>$ Facturación</h2>
       <p class="hint">Recepción registra solo las <b>cantidades</b>. Aquí Oficina las <b>confirma</b> contra la factura del proveedor y escribe el <b>precio por unidad</b> de cada producto (sin IVA) y el <b>VALOR TOTAL</b> de la factura. El IVA es <b>15 %</b> fijo y el sistema calcula el resto con las unidades que ingresó Recepción. Las cantidades no se pueden cambiar desde aquí.</p></div>
     <div class="card"><h2>Por completar (${pend.length})</h2>
       ${pend.length ? pend.map(m => tarjeta(m, false)).join('') : '<div class="empty">No hay facturas pendientes. ✓</div>'}</div>
@@ -473,6 +484,9 @@ function guardarFactura(id) {
   if (repetida) return alert(`La guía / factura N° ${docNum} ya está ingresada (proveedor ${prov}, fecha ${fmtFecha(repetida.fecha)}). No se puede registrar dos veces.`);
   if (!d.okPrecios) return alert('Escribe el precio por unidad de todos los productos.');
   if (!d.okTot) return alert('Escribe el total de la factura.');
+  const vence = d.box.querySelector('[data-f=vence]')?.value || ''; /* [CXP] fecha de vencimiento de la deuda */
+  if (!vence) return alert('OBLIGATORIO: escribe la fecha de vencimiento de la deuda.');
+  if (vence < m.fecha && !confirm(`La fecha de vencimiento (${fmtFecha(vence)}) es anterior a la fecha de llegada (${fmtFecha(m.fecha)}).\n\n¿Guardar de todas formas?`)) return;
   const valIva = r2(d.sub * d.iva / 100), esperado = r2(d.sub + valIva), dif = r2(d.tot - esperado);
   if (Math.abs(dif) > 0.02 && !confirm(`El total escrito (${money(d.tot)}) no cuadra con subtotal + IVA (${money(esperado)}). Diferencia: ${money(dif)}.\n\n¿Guardar de todas formas?`)) return;
   /* [CONFIRMAR AL GUARDAR] 1.º pregunta si está seguro; 2.º pide revisar que el valor coincida con la factura del proveedor */
@@ -485,11 +499,159 @@ function guardarFactura(id) {
   db.collection('bodMovimientos').doc(id).update({
     items, valorTotal: d.tot, proveedor: prov, documento: docNum,
     factura: { estado: 'COMPLETADA', cantidadesConfirmadas: true,
-      ...((prov !== upper(m.proveedor) || docNum !== upper(m.documento)) ? { datosRecepcion: { proveedor: m.proveedor || '', documento: m.documento || '' } } : {}), subtotal: d.sub, ivaPct: d.iva, iva: valIva, totalFactura: d.tot, totalCalculado: esperado, diferencia: dif,
+      ...((prov !== upper(m.proveedor) || docNum !== upper(m.documento)) ? { datosRecepcion: { proveedor: m.proveedor || '', documento: m.documento || '' } } : {}), subtotal: d.sub, ivaPct: d.iva, iva: valIva, totalFactura: d.tot, totalCalculado: esperado, diferencia: dif, vence, plazoDias: diasEntre(m.fecha, vence),
       completadoPor: S.user.uid, completadoPorNombre: S.nombre, completadoEn: TS(), completadoLocal: Date.now() }
   }).then(() => toast('Factura completada'))
     .catch(e => alert('❌ No se pudo guardar: ' + (e.code === 'permission-denied' ? 'faltan publicar las reglas de Firestore para Facturación.' : e.message)));
   if (S.factEdit) S.factEdit[id] = false;
+}
+
+/* ══════════════════════════ [CXP] PRECIO POR PROVEEDOR Y CUENTAS POR PAGAR ══════════════════════════
+   · Precio por proveedor: en Facturación, cada línea se llena con el último precio por unidad que ESE proveedor
+     facturó de ese insumo (de las facturas ya completadas). Si nunca lo facturó, se usa el del catálogo y se avisa.
+   · Deuda: cada recepción con guía/factura es una deuda (desde que llega, aunque solo tenga guía).
+     Valor = total de la factura cuando Facturación la completa; mientras solo hay guía, valor ESTIMADO
+     (cantidades × precio del proveedor + IVA).
+   · Pagos (colección bodPagosProveedores): los registra Facturación o el administrador; se permiten abonos.
+     Saldo = valor − pagos no anulados. */
+const PLAZO_DEFECTO = 10; /* días de crédito si el proveedor aún no tiene facturas con vencimiento */
+const FORMAS_PAGO = ['TRANSFERENCIA', 'DEPÓSITO', 'EFECTIVO', 'CHEQUE'];
+function provKey(s) { return provNorm(s).replace(/[^A-Z0-9]/g, ''); } /* "ALL PLASTIC" = "ALLPLASTIC" */
+function sumarDias(f, n) { if (!f) return ''; const [y, m, d] = f.split('-').map(Number); return hoy(new Date(y, m - 1, d + (Number(n) || 0))); }
+function diasEntre(a, b) { if (!a || !b) return 0; const [y1, m1, d1] = a.split('-').map(Number), [y2, m2, d2] = b.split('-').map(Number); return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000); }
+function facturasDeProveedor(prov, excluirId) {
+  const k = provKey(prov); if (!k) return [];
+  return S.movs.filter(m => !m.anulado && m.etapa === 'RECEPCION' && m._id !== excluirId && m.factura?.estado === 'COMPLETADA' && provKey(m.proveedor) === k)
+    .sort((a, b) => (b.factura.completadoLocal || msDe(b)) - (a.factura.completadoLocal || msDe(a)));
+}
+function precioSugerido(prov, insId, excluirId) {
+  for (const m of facturasDeProveedor(prov, excluirId)) {
+    const it = (m.items || []).find(x => x.id === insId && Number(x.precioUnitario) > 0);
+    if (it) return { precio: Number(it.precioUnitario), origen: 'PROVEEDOR', fecha: m.fecha };
+  }
+  const cat = Number((S.insumos.find(x => x.id === insId) || {}).precio) || 0;
+  return { precio: cat, origen: cat > 0 ? 'CATALOGO' : '' };
+}
+function etiquetaPrecio(sg) {
+  if (sg.origen === 'PROVEEDOR') return `<span style="color:var(--ok);font-weight:700;margin-left:6px">último precio de este proveedor (${fmtFecha(sg.fecha)})</span>`;
+  if (sg.origen === 'CATALOGO') return `<span style="color:var(--amber);font-weight:800;margin-left:6px">⚠ precio del catálogo: este proveedor aún no tiene precio, verifica con la factura</span>`;
+  return `<span style="color:var(--amber);font-weight:800;margin-left:6px">sin precio guardado para este proveedor</span>`;
+}
+function plazoDeProveedor(prov, excluirId) {
+  const m = facturasDeProveedor(prov, excluirId).find(x => x.factura.vence);
+  const d = m ? diasEntre(m.fecha, m.factura.vence) : PLAZO_DEFECTO;
+  return d > 0 ? d : PLAZO_DEFECTO;
+}
+/* Al cambiar el proveedor en la tarjeta: se vuelven a sugerir los precios (solo los que no se escribieron a mano) y el vencimiento */
+function provFacturaCambio(id) {
+  const m = S.movs.find(x => x._id === id), box = document.getElementById('fac_' + id); if (!m || !box) return;
+  const prov = upper(box.querySelector('[data-f=prov]').value, 80);
+  box.querySelectorAll('[data-f=precio]').forEach(el => {
+    if (el.dataset.man) return;
+    const sg = precioSugerido(prov, el.dataset.id, id);
+    el.value = sg.precio > 0 ? sg.precio : '';
+    const src = el.parentNode.querySelector('[data-f=src]'); if (src) src.innerHTML = etiquetaPrecio(sg);
+  });
+  const v = box.querySelector('[data-f=vence]'); if (v && !v.dataset.man) v.value = sumarDias(m.fecha, plazoDeProveedor(prov, id));
+  calcFactura(id);
+}
+function deudasProveedores() {
+  const pagos = {};
+  for (const p of S.pagosProv) if (!p.anulado) (pagos[p.movId] = pagos[p.movId] || []).push(p);
+  const h = hoy();
+  return S.movs.filter(m => !m.anulado && m.etapa === 'RECEPCION' && m.factura).map(m => {
+    const comp = m.factura.estado === 'COMPLETADA';
+    let valor = 0;
+    if (comp) valor = r2(Number(m.valorTotal) || Number(m.factura.totalFactura) || 0);
+    else { const sub = (m.items || []).reduce((a, it) => a + (Number(it.cantidad) || 0) * (precioSugerido(m.proveedor, it.id, m._id).precio || 0), 0); valor = r2(sub + sub * IVA_FACTURA / 100); }
+    const ps = (pagos[m._id] || []).sort((a, b) => (a.fecha || '').localeCompare(b.fecha || '') || msDe(a) - msDe(b));
+    const pagado = r2(ps.reduce((a, p) => a + (Number(p.valor) || 0), 0)), saldo = r2(valor - pagado);
+    const vence = m.factura.vence || sumarDias(m.fecha, plazoDeProveedor(m.proveedor, m._id));
+    const estado = (valor > 0 && saldo <= 0.009) ? 'PAGADA' : vence < h ? 'VENCIDA' : pagado > 0 ? 'ABONADA' : 'POR PAGAR';
+    return { m, id: m._id, proveedor: upper(m.proveedor) || 'SIN PROVEEDOR', doc: m.documento || '', valor, estimado: !comp, pagos: ps, pagado, saldo, vence, estado };
+  });
+}
+const ESTADOS_CXP = { 'POR PAGAR': ['var(--amberbg)', 'var(--amber)'], 'ABONADA': ['#e3eefc', '#1a4f8f'], 'VENCIDA': ['var(--redbg)', 'var(--red)'], 'PAGADA': ['var(--okbg)', 'var(--ok)'] };
+function badgeCxp(e) { const c = ESTADOS_CXP[e] || ['var(--soft)', 'var(--muted)']; return `<span class="badge" style="background:${c[0]};color:${c[1]}">${esc(e)}</span>`; }
+function renderPagosProv() {
+  if (S.errPagos) return `<div class="msg err">No se pudieron leer los pagos a proveedores (${esc(S.errPagos)}). Falta publicar en Firebase la regla de <b>bodPagosProveedores</b>.</div>`;
+  const todas = deudasProveedores(), mes = hoy().slice(0, 7);
+  const abiertas = todas.filter(d => d.estado !== 'PAGADA');
+  const totDeuda = r2(abiertas.reduce((a, d) => a + d.saldo, 0)), totVenc = r2(abiertas.filter(d => d.estado === 'VENCIDA').reduce((a, d) => a + d.saldo, 0));
+  const pagMes = r2(S.pagosProv.filter(p => !p.anulado && (p.fecha || '').startsWith(mes)).reduce((a, p) => a + (Number(p.valor) || 0), 0));
+  const porProv = {};
+  abiertas.forEach(d => { const r = porProv[d.proveedor] = porProv[d.proveedor] || { n: 0, saldo: 0, venc: 0, prox: '' }; r.n++; r.saldo = r2(r.saldo + d.saldo); if (d.estado === 'VENCIDA') r.venc = r2(r.venc + d.saldo); if (!r.prox || d.vence < r.prox) r.prox = d.vence; });
+  const provs = [...new Set(todas.map(d => d.proveedor))].sort();
+  const fp = S.modo.cxpProv, fe = S.modo.cxpEstado;
+  const vis = todas.filter(d => (!fp || d.proveedor === fp) && (fe === 'TODAS' || (fe === 'PAGADAS' ? d.estado === 'PAGADA' : d.estado !== 'PAGADA')))
+    .sort((a, b) => fe === 'PAGADAS' ? (b.m.fecha || '').localeCompare(a.m.fecha || '') : (a.vence || '').localeCompare(b.vence || ''));
+  const detalle = d => (d.m.items || []).map(i => `${esc(i.nombre)}: ${num(i.cantidad)}`).join(' · ');
+  const fila = d => `<div class="mov">
+      <div class="mov-top">${badgeCxp(d.estado)}${d.estimado ? ' <span class="badge" style="background:var(--soft);color:var(--muted)">Solo guía · valor estimado</span>' : ''}<span class="when">Llegó ${fmtFecha(d.m.fecha)}</span></div>
+      <div class="mov-meta"><b style="font-size:15px">${esc(d.proveedor)}</b> · ${d.estimado ? 'Guía' : 'Factura'} N° <b>${esc(d.doc || '-')}</b> · Vence: <b style="color:${d.estado === 'VENCIDA' ? 'var(--red)' : 'inherit'}">${fmtFecha(d.vence)}</b><br>
+        <small>${detalle(d)}</small><br>
+        Valor: <b>${money(d.valor)}</b> · Pagado: <b>${money(d.pagado)}</b> · <span style="font-size:15px">Saldo: <b style="color:${d.saldo > 0.009 ? 'var(--red)' : 'var(--ok)'}">${money(d.saldo)}</b></span>
+        ${d.pagos.length ? '<br>' + d.pagos.map(p => `<span class="chip">${fmtFecha(p.fecha)} · ${esc(p.forma)}${p.referencia ? ' N° ' + esc(p.referencia) : ''}: ${money(p.valor)}${p._pend ? ' ⏳' : ''}</span>`).join('') : ''}</div>
+      ${d.saldo > 0.009 && !S.soloLectura ? `<div class="actions"><button class="btn btn-main btn-sm" onclick="abrirPagoProv('${d.id}')">💵 Registrar pago</button></div>` : ''}</div>`;
+  const ultPagos = S.pagosProv.slice().sort((a, b) => msDe(b) - msDe(a)).slice(0, 15);
+  return `<div class="kpis">
+      <div class="kpi" style="border-color:var(--amber)"><span>Facturas por pagar</span><b>${num(abiertas.length)}</b><small>${num(Object.keys(porProv).length)} proveedor(es)</small></div>
+      <div class="kpi" style="border-color:var(--red)"><span>Deuda total</span><b>${money(totDeuda)}</b><small>saldo pendiente</small></div>
+      <div class="kpi" style="border-color:var(--red)"><span>Vencido</span><b>${money(totVenc)}</b><small>${num(abiertas.filter(d => d.estado === 'VENCIDA').length)} factura(s)</small></div>
+      <div class="kpi" style="border-color:var(--ok)"><span>Pagado este mes</span><b>${money(pagMes)}</b></div></div>
+    <div class="card"><h2>Deuda por proveedor</h2>
+      ${Object.keys(porProv).length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Proveedor</th><th class="n">Facturas</th><th class="n">Vencido</th><th class="n">Deuda</th><th>Próx. vence</th></tr></thead><tbody>
+      ${Object.entries(porProv).sort((a, b) => b[1].saldo - a[1].saldo).map(([p, r]) => `<tr style="cursor:pointer" onclick="S.modo.cxpProv='${esc(p)}';renderMain()"><td><b>${esc(p)}</b></td><td class="n">${num(r.n)}</td><td class="n" style="color:${r.venc ? 'var(--red)' : 'inherit'}">${money(r.venc)}</td><td class="n"><b>${money(r.saldo)}</b></td><td>${fmtFecha(r.prox)}</td></tr>`).join('')}</tbody>
+      <tfoot><tr><td><b>TOTAL</b></td><td class="n"><b>${num(abiertas.length)}</b></td><td class="n"><b>${money(totVenc)}</b></td><td class="n"><b>${money(totDeuda)}</b></td><td></td></tr></tfoot></table></div>` : '<div class="empty">No se debe nada a proveedores. ✓</div>'}</div>
+    <div class="card"><h2>Facturas y guías</h2>
+      <div class="grid2" style="margin-bottom:10px">
+        <div><label class="lbl">Proveedor</label><select class="in" onchange="S.modo.cxpProv=this.value;renderMain()"><option value="">Todos</option>${provs.map(p => `<option ${p === fp ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></div>
+        <div><label class="lbl">Mostrar</label><select class="in" onchange="S.modo.cxpEstado=this.value;renderMain()">${[['PENDIENTES', 'Por pagar (con saldo)'], ['PAGADAS', 'Pagadas'], ['TODAS', 'Todas']].map(([v, l]) => `<option value="${v}" ${v === fe ? 'selected' : ''}>${l}</option>`).join('')}</select></div></div>
+      ${vis.length ? vis.slice(0, 150).map(fila).join('') : '<div class="empty">Sin facturas con ese filtro.</div>'}</div>
+    <div class="card"><h2>Últimos pagos registrados</h2>
+      ${ultPagos.length ? ultPagos.map(p => `<div class="mov ${p.anulado ? 'anulado' : ''}"><div class="mov-top"><span class="badge" style="background:var(--okbg);color:var(--ok)">💵 ${money(p.valor)}</span><span class="when">${fmtFecha(p.fecha)}</span></div>
+        <div class="mov-meta">${esc(p.proveedor)} · Fact./guía N° <b>${esc(p.documento || '-')}</b> · ${esc(p.forma)}${p.referencia ? ' N° ' + esc(p.referencia) : ''}${p.nota ? ' · ' + esc(p.nota) : ''}<br>Registró: ${esc(p.creadoPorNombre || '-')}${p.anulado ? ` · <span style="color:var(--red)">ANULADO por ${esc(p.anuladoPorNombre || '-')}: ${esc(p.motivoAnulacion || '')}</span>` : ''}</div>
+        ${S.esAdmin && !p.anulado ? `<div class="actions"><button class="btn btn-out btn-sm" onclick="anularPagoProv('${p._id}')">Anular pago</button></div>` : ''}</div>`).join('') : '<div class="empty">Todavía no hay pagos registrados.</div>'}</div>`;
+}
+function abrirPagoProv(id) {
+  const d = deudasProveedores().find(x => x.id === id); if (!d) return;
+  openModal(`<h3>💵 Registrar pago al proveedor</h3>
+    <div class="mov-meta"><b>${esc(d.proveedor)}</b> · ${d.estimado ? 'Guía' : 'Factura'} N° <b>${esc(d.doc || '-')}</b><br>Valor: <b>${money(d.valor)}</b> · Pagado: ${money(d.pagado)} · Saldo: <b style="color:var(--red)">${money(d.saldo)}</b></div>
+    ${d.estimado ? '<div class="msg warn">Esta guía aún no tiene factura completada: el valor es un <b>estimado</b>.</div>' : ''}
+    <div class="grid2">
+      <div><label class="lbl">Fecha de pago / depósito *</label><input class="in" type="date" id="pgFecha" value="${hoy()}" max="${hoy()}"></div>
+      <div><label class="lbl">Forma de pago *</label><select class="in" id="pgForma">${FORMAS_PAGO.map(f => `<option>${f}</option>`).join('')}</select></div>
+      <div><label class="lbl">N° de comprobante / cheque</label><input class="in" id="pgRef" style="text-transform:uppercase" placeholder="Obligatorio salvo efectivo"></div>
+      <div><label class="lbl">Valor pagado $ *</label><input class="in" type="number" inputmode="decimal" min="0" step="any" id="pgValor" value="${d.saldo.toFixed(2)}"></div>
+    </div>
+    <label class="lbl">Observación</label><input class="in" id="pgNota" style="text-transform:uppercase" placeholder="Opcional">
+    <div class="actions"><button class="btn btn-out" style="flex:1" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-main" style="flex:2" onclick="guardarPagoProv('${id}')">Guardar pago</button></div>`);
+}
+function guardarPagoProv(id) {
+  const d = deudasProveedores().find(x => x.id === id); if (!d) return closeModal();
+  if (!puede('FACTURACION')) return alert('Tu usuario no tiene la etapa Facturación.');
+  const fecha = $('#pgFecha').value, forma = $('#pgForma').value, ref = upper($('#pgRef').value, 40), nota = upper($('#pgNota').value, 200);
+  const valor = r2(Number(String($('#pgValor').value).replace(',', '.')));
+  if (!fecha) return alert('Escribe la fecha del pago.');
+  if (fecha > hoy()) return alert('La fecha del pago no puede ser futura.');
+  if (!(valor > 0)) return alert('Escribe el valor pagado.');
+  if (valor > d.saldo + 0.01) return alert(`El valor (${money(valor)}) es mayor al saldo de esta factura (${money(d.saldo)}).`);
+  if (forma !== 'EFECTIVO' && !ref) return alert('Escribe el N° de comprobante o de cheque.');
+  if (!confirm(`¿Registrar este pago?\n\nProveedor: ${d.proveedor}\nFactura / guía N°: ${d.doc || '-'}\n${forma}${ref ? ' N° ' + ref : ''} · ${fmtFecha(fecha)}\nValor: ${money(valor)}\nSaldo que queda: ${money(r2(d.saldo - valor))}`)) return;
+  db.collection('bodPagosProveedores').doc().set({
+    movId: id, proveedor: d.proveedor, documento: d.doc, fecha, forma, referencia: ref, valor, nota,
+    creadoPor: S.user.uid, creadoPorNombre: S.nombre, creadoEn: TS(), creadoLocal: Date.now(), anulado: false, app: APP_VERSION
+  }).catch(e => alert('❌ No se guardó el pago: ' + (e.code === 'permission-denied' ? 'falta publicar en Firebase la regla de bodPagosProveedores.' : e.message)));
+  closeModal(); toast('Pago registrado');
+}
+function anularPagoProv(id) {
+  if (!S.esAdmin) return;
+  const p = S.pagosProv.find(x => x._id === id); if (!p || p.anulado) return;
+  const mot = prompt(`Anular pago de ${money(p.valor)} a ${p.proveedor} (N° ${p.documento || '-'}).\nEscribe el motivo:`);
+  if (mot === null) return; if (!mot.trim()) return alert('Escribe el motivo.');
+  db.collection('bodPagosProveedores').doc(id).update({ anulado: true, anuladoPor: S.user.uid, anuladoPorNombre: S.nombre, anuladoEn: TS(), motivoAnulacion: upper(mot, 200) })
+    .then(() => toast('Pago anulado')).catch(e => alert('❌ No se pudo anular: ' + e.message));
 }
 
 /* ══════════════════════════ INICIO ══════════════════════════ */
@@ -2224,8 +2386,8 @@ function renderCuadre() {
 /* ══════════════════════════ ADMIN ══════════════════════════ */
 function renderAdmin() {
   const a = S.modo.admin;
-  const seg = `<div class="seg">${[['USUARIOS', 'Usuarios de bodega'], ['CATALOGO', 'Catálogo de insumos'], ['RECETAS', 'Insumos de productos'], ['PROVEEDORES', 'Proveedores'], ['REINICIAR', '🗑 Encerar']].map(([v, l]) => `<button class="${a === v ? 'on' : ''}" onclick="S.modo.admin='${v}';renderMain()">${l}</button>`).join('')}</div>`;
-  return `<div class="card"><h2>Administración</h2>${seg}</div>` + (a === 'USUARIOS' ? htmlUsuarios() : a === 'RECETAS' ? htmlRecetas() : a === 'PROVEEDORES' ? htmlProveedores() : a === 'REINICIAR' ? htmlEncerar() : htmlCatalogo());
+  const seg = `<div class="seg">${[['USUARIOS', 'Usuarios de bodega'], ['CATALOGO', 'Catálogo de insumos'], ['RECETAS', 'Insumos de productos'], ['PROVEEDORES', 'Proveedores'], ['PAGOS', '💵 Cuentas por pagar'], ['REINICIAR', '🗑 Encerar']].map(([v, l]) => `<button class="${a === v ? 'on' : ''}" onclick="S.modo.admin='${v}';renderMain()">${l}</button>`).join('')}</div>`;
+  return `<div class="card"><h2>Administración</h2>${seg}</div>` + (a === 'USUARIOS' ? htmlUsuarios() : a === 'RECETAS' ? htmlRecetas() : a === 'PROVEEDORES' ? htmlProveedores() : a === 'PAGOS' ? renderPagosProv() /* [CXP] cuentas por pagar a proveedores */ : a === 'REINICIAR' ? htmlEncerar() : htmlCatalogo());
 }
 
 /* [ENCERAR] Solo administrador: borra los datos de la bodega para empezar de cero. NO toca usuarios ni productos. */
