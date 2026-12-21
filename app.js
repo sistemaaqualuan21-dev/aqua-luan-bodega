@@ -107,7 +107,7 @@ const S = {
   user: null, perfil: null, nombre: '', roles: [], esAdmin: false, soloLectura: false,
   insumos: [], productos: [], movs: [], asesores: [], usuariosBod: [], proveedoresDB: [], pagosProv: [], errPagos: '', /* [CXP] pagos a proveedores */
   recetas: {}, recEdit: {}, /* [PRODUCCIÓN→PT] recetas por producto y borrador de edición (Admin) */
-  tab: 'inicio', form: {}, modo: { RECEPCION: 'PROVEEDOR', TERMINADO: 'RECIBIR', CARGA: 'CARGA', PRODUCCION: 'INSUMOS', DANO: 'INSUMOS', AJUSTE: 'INSUMOS', stock: 'INSUMOS', admin: 'USUARIOS', FACT: 'FACTURAS', cxpProv: '', cxpEstado: 'PENDIENTES' },
+  tab: 'inicio', form: {}, modo: { RECEPCION: 'PROVEEDOR', TERMINADO: 'PRODUCIR_PT', CARGA: 'CARGA', PRODUCCION: 'INSUMOS', DANO: 'INSUMOS', AJUSTE: 'INSUMOS', stock: 'INSUMOS', admin: 'USUARIOS', FACT: 'FACTURAS', cxpProv: '', cxpEstado: 'PENDIENTES' },
   cuadre: { fecha: '', cache: {}, cargando: false, error: '' },
   hist: { desde: '', hasta: '', etapa: '', q: '', limite: 40 },
   unsubs: [], firma: '', renderPendiente: false, errorReglas: false
@@ -720,14 +720,13 @@ function cfgDe(tab) {
         campos: !env && requiereAvisoRecepcion() ? ['autoriza', 'motivoSalida', 'directoPT', 'fecha', 'nota'] : ['fecha', 'nota'],
         seg: segP };
     }
-    case 'TERMINADO': { /* [P.T.→CARGA] recibir de Producción (confirmar) o entregar a Carga */
-      const segT = { modo: 'TERMINADO', ops: [['RECIBIR', 'Recibir de Producción'], ['ENTREGAR', '➜ Entregar a Carga'], ['PRODUCIR_CARGA', '➜ Enviar producción a Carga'], ['PRODUCIR_PT', '✔ Producción lista → P. terminado']] };
-      /* [PROD LISTA→PT] P. terminado confirma que la producción está lista: la materia prima se descuenta según la receta y entra directo a la bodega de P. terminado */
-      if (S.modo.TERMINADO === 'PRODUCIR_PT') return { key: 'PRODUCIR_PT', etapa: 'TERMINADO', area: 'TERMINADO', limitar: false, produce: true, produceT: true, campos: ['fecha', 'nota'], seg: segT };
-      /* [PROD→CARGA] P. terminado registra lo producido (la materia prima se descuenta sola según la receta) y lo envía directo a Carga, que confirma */
-      if (S.modo.TERMINADO === 'PRODUCIR_CARGA') return { key: 'PRODUCIR_CARGA', etapa: 'ENTREGA_CARGA', area: 'TERMINADO', limitar: false, produce: true, entregaCarga: true, aCarga: true, campos: ['fecha', 'nota'], seg: segT };
+    case 'TERMINADO': { /* [P.T. 2 PASOS] 1) Producción lista → entra a P. terminado  2) Enviar producción a Carga (sale de lo confirmado) */
+      const segT = { modo: 'TERMINADO', ops: [['PRODUCIR_PT', '✔ Producción lista → P. terminado'], ['ENTREGAR', '➜ Enviar producción a Carga']] };
+      if (S.modo.TERMINADO !== 'ENTREGAR') S.modo.TERMINADO = 'PRODUCIR_PT'; /* se quitaron "Recibir de Producción" y "Entregar a Carga" */
+      /* [PROD→CARGA] Envía a Carga solo lo que ya confirmó como producción lista (stock de P. terminado); Carga confirma lo que recibe */
       if (S.modo.TERMINADO === 'ENTREGAR') return { key: 'ENTREGA_CARGA', etapa: 'ENTREGA_CARGA', area: 'TERMINADO', limitar: true, entregaCarga: true, campos: ['fecha', 'nota'], seg: segT };
-      return { key: 'TERM_RECIBIR', etapa: 'TERMINADO', area: 'TERMINADO', limitar: false, recibirPT: true, campos: [], seg: segT };
+      /* [PROD LISTA→PT] Confirma lo producido durante el día (incluye botellones llenados): la materia prima se descuenta según la receta y entra a P. terminado */
+      return { key: 'PRODUCIR_PT', etapa: 'TERMINADO', area: 'TERMINADO', limitar: false, produce: true, produceT: true, campos: ['fecha', 'nota'], seg: segT };
     }
     case 'CARGA': {
       const segC = { modo: 'CARGA', ops: [['CARGA', '4 · Cargar'], ['DEVOLUCION', '↩ Devolución'], ['RETORNO_ENVASE', '♻ Envases']] };
@@ -767,6 +766,7 @@ function firmaFormulario(tab) {
   return c.key + '|' + ids.join(',') + '|' + S.asesores.join(',') + '|' + S.errorReglas + '|' + firmaEntregas(tab) +
     (c.campos.includes('proveedor') ? '|' + listaProveedores().join(',') : '') + /* [PROVEEDORES] */
     (c.produce ? '|' + JSON.stringify(S.recetas) + '|' + firmaPT() : '') + /* [PRODUCCIÓN→PT] */
+    (c.produceT ? '|' + S.movs.filter(m => m.produccionLista).map(m => m._id + (m.anulado ? 'x' : '')).join(',') : '') + /* [PROD LISTA→PT] refresca el resumen del día */
     ((tab === 'TERMINADO' || tab === 'CARGA') ? '|' + firmaPT() + '|' + firmaCargaEnt() : ''); /* [P.T.→CARGA] */
 }
 function refrescarFormulario() {
@@ -882,6 +882,7 @@ function htmlFormulario(tab) {
   const c = cfgDe(tab), f = estadoForm(c.key), st = calcularStock();
   const e = c.envio ? { ...ETAPAS.PRODUCCION, n: '➜', titulo: 'Enviar a producción', desc: 'Recepción entrega insumos a la línea de producción. Producción confirmará producto por producto lo que recibe.' }
     : c.aCarga ? { ...ETAPAS.ENTREGA_CARGA, n: '3➜4', titulo: 'Producción → Carga', desc: 'Escribe cuántos productos terminados se hicieron. La materia prima se descuenta sola según los insumos de productos y el producto va directo a Carga.' } /* [PROD→CARGA] */
+    : (c.entregaCarga && c.key === 'ENTREGA_CARGA') ? { ...ETAPAS.ENTREGA_CARGA, titulo: 'Enviar producción a Carga', desc: 'Escribe cuánto producto terminado mandas a Carga. Solo puedes enviar lo que ya confirmaste como producción lista. Carga confirma lo que recibe.' }
     : c.produceT ? { ...ETAPAS.TERMINADO, n: '2➜3', titulo: 'Producción lista → P. terminado', desc: 'Escribe cuántos productos terminados están listos. La materia prima se descuenta sola según los insumos de productos y el producto entra directo a la bodega de P. terminado.' } /* [PROD LISTA→PT] */
     : ETAPAS[c.etapa];
   let avisoProd = c.produce ? `<div class="msg info">Escribe cuántas unidades de cada producto terminado hiciste. La materia prima se descuenta <b>sola</b> según los insumos de productos, de lo que tienes en producción. ${c.produceT ? 'Al guardar, tú confirmas que la producción está <b>lista</b> y entra directo a <b>Producto terminado</b>.' : `El envío queda <b>pendiente</b> hasta que ${c.aCarga ? 'Carga' : 'Producto terminado'} lo confirme.`}</div>` : ''; /* [PRODUCCIÓN→PT] */
@@ -926,7 +927,7 @@ function htmlFormulario(tab) {
         }).join('')}</div>`).join('');
   }
   const soloLect = S.soloLectura || (c.etapa !== 'DANO' && c.etapa !== 'AJUSTE' && !puede(c.envio ? 'RECEPCION' : (c.entregaCarga || c.produceT) ? 'TERMINADO' : c.produce ? 'PRODUCCION' : c.etapa === 'DEVOLUCION' || c.etapa === 'RETORNO_ENVASE' ? 'CARGA' : c.etapa));
-  const pendEnt = (tab === 'RECEPCION' || tab === 'PRODUCCION') ? htmlPendientesEntrega(tab) + (c.produce ? htmlEnviosPTProduccion() : '') : ((tab === 'CARGA' || (tab === 'TERMINADO' && c.entregaCarga)) ? htmlPendientesCarga(tab) : '');
+  const pendEnt = (tab === 'RECEPCION' || tab === 'PRODUCCION') ? htmlPendientesEntrega(tab) + (c.produce ? htmlEnviosPTProduccion() : '') : ((tab === 'CARGA' || (tab === 'TERMINADO' && c.entregaCarga)) ? htmlPendientesCarga(tab) : (c.produceT ? htmlProdListaHoy() : ''));
   return `${pendEnt}
   <div class="card">
     <div class="step-head"><div class="step-num" style="background:var(--${e.c}bg);color:var(--${e.c})">${esc(e.n)}</div>
@@ -1582,6 +1583,20 @@ function imprimirStockPDF() {
   w.document.open(); w.document.write(html); w.document.close();
 }
 
+/* [PROD LISTA→PT] Inventario de lo confirmado como producción lista HOY (por producto) */
+function htmlProdListaHoy() {
+  const hoyS = hoy(), tot = {};
+  const regs = S.movs.filter(m => !m.anulado && m.etapa === 'TERMINADO' && m.produccionLista && m.fecha === hoyS);
+  for (const m of regs) for (const it of (m.items || [])) tot[it.nombre] = (tot[it.nombre] || 0) + (Number(it.cantidad) || 0);
+  const filas = Object.entries(tot).sort((a, b) => a[0].localeCompare(b[0]));
+  const total = filas.reduce((a, [, q]) => a + q, 0);
+  return `<div class="card"><h2>Producción lista de hoy (${fmtFecha(hoyS)})</h2>
+    <p class="hint">Lo que confirmaste hoy como producción lista. Ya está en la bodega de P. terminado.</p>
+    ${filas.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Unidades</th></tr></thead>
+      <tbody>${filas.map(([n, q]) => `<tr><td>${esc(n)}</td><td class="n"><b>${num(q)}</b></td></tr>`).join('')}</tbody>
+      <tfoot><tr class="tot"><td><b>TOTAL</b></td><td class="n"><b>${num(total)}</b></td></tr></tfoot></table></div>`
+      : '<div class="empty">Todavía no has confirmado producción hoy.</div>'}</div>`;
+}
 /* ══════════════════════════ [PRODUCCIÓN→PT] PRODUCCIÓN → PRODUCTO TERMINADO ══════════════════════════
    Producción registra cuántas unidades terminadas hizo (etapa PRODUCIDO). Con la receta de cada producto
    (bodRecetas) se calcula la materia prima consumida (`consumo`) y se descuenta de la materia prima EN
