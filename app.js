@@ -304,9 +304,7 @@ function calcularStock() {
             I(it.id).prod += q - d - r - p; I(it.id).dano += d; I(it.id).perd += p;
             /* [PRODUCCIÓN→PT] Llega a producción: si lo envió Recepción, solo lo que Producción confirmó recibido */
             if (m.entrega?.origen === 'RECEPCION') L(it.id).rec += Number(m.entrega.recibido?.[it.id]) || 0;
-            else if (m.entrega?.destino === 'TERMINADO') { /* [DIRECTO→PT] no pasa por producción: entra a P. terminado cuando Recepción confirma */
-              if (m.entrega.estado === 'CONFIRMADA') P(it.nombre).term += q - d - r - p; }
-            else L(it.id).rec += q - d - r - p; }
+            else L(it.id).rec += q - d - r - p; } /* [SIN DIRECTO→PT 22-dic] los retiros antiguos "directo a P. terminado" también cuentan como materia prima en producción */
           break;
         case 'RETORNO_ENVASE': E(it.nombre).ret += q; break;
         case 'TERMINADO': P(it.nombre).term += q; break;
@@ -717,7 +715,7 @@ function cfgDe(tab) {
       if (S.modo.PRODUCCION === 'PRODUCIR') S.modo.PRODUCCION = 'INSUMOS';
       const env = S.modo.PRODUCCION === 'ENVASES';
       return { key: env ? 'PRODUCCION_ENV' : 'PRODUCCION', etapa: 'PRODUCCION', area: env ? 'ENVASES' : 'INSUMOS', limitar: true,
-        campos: !env && requiereAvisoRecepcion() ? ['autoriza', 'motivoSalida', 'directoPT', 'fecha', 'nota'] : ['fecha', 'nota'],
+        campos: !env && requiereAvisoRecepcion() ? ['autoriza', 'motivoSalida', 'fecha', 'nota'] /* [SIN DIRECTO→PT 22-dic] se quitó la casilla "Va directo a Producto terminado" */ : ['fecha', 'nota'],
         seg: segP };
     }
     case 'TERMINADO': { /* [P.T. 2 PASOS] 1) Producción lista → entra a P. terminado  2) Enviar producción a Carga (sale de lo confirmado) */
@@ -1218,7 +1216,7 @@ function confirmarGuardar(tab) {
   if (c.etapa === 'DANO') doc.motivo = f.campos.motivo || 'OTRO';
   /* [ENTREGA] Recepción envía → Producción confirma; Producción saca sola → Recepción confirma */
   if (c.envio) doc.entrega = { origen: 'RECEPCION', estado: 'PENDIENTE_PRODUCCION' };
-  else if (c.etapa === 'PRODUCCION' && c.area === 'INSUMOS' && requiereAvisoRecepcion()) doc.entrega = { origen: 'PRODUCCION', estado: 'PENDIENTE_RECEPCION', autorizadoPor: valorAutoriza(f), motivoSalida: valorMotivoSalida(f), ...(f.campos.directoPT ? { destino: 'TERMINADO' } : {}) };
+  else if (c.etapa === 'PRODUCCION' && c.area === 'INSUMOS' && requiereAvisoRecepcion()) doc.entrega = { origen: 'PRODUCCION', estado: 'PENDIENTE_RECEPCION', autorizadoPor: valorAutoriza(f), motivoSalida: valorMotivoSalida(f) };
 
   const ref = db.collection('bodMovimientos').doc();
   const errGuardar = err => {
@@ -1350,7 +1348,7 @@ function htmlMov(m, sinAcciones) {
     m.entrega?.autorizadoPor ? `Autorizó: <b>${esc(m.entrega.autorizadoPor)}</b> (${esc(m.entrega.motivoSalida || '')})` : '',
     m.producido ? `<b style="color:var(--ok)">➜ PRODUCIDO, DIRECTO A CARGA</b>` : '', /* [PROD→CARGA] */
     m.produccionLista ? `<b style="color:var(--ok)">✔ PRODUCCIÓN LISTA, ENTRÓ A P. TERMINADO</b>` : '', /* [PROD LISTA→PT] */
-    m.entrega?.destino === 'TERMINADO' ? `<b style="color:var(--ok)">➜ DIRECTO A P. TERMINADO</b>${m.entrega.estado === 'CONFIRMADA' ? '' : ' (entra al confirmar Recepción)'}` : '',
+    m.entrega?.destino === 'TERMINADO' ? `<b>Retiro antiguo "directo a P. terminado": cuenta como materia prima en producción</b>` : '', /* [SIN DIRECTO→PT 22-dic] */
     `Por: <b>${esc(m.creadoPorNombre || '-')}</b>`,
     m.nota ? `Obs.: ${esc(m.nota)}` : '',
     m.entrega?.estado === 'CANCELADA' ? `<span style="color:var(--muted)">ENVÍO CANCELADO por ${esc(m.entrega.canceladoPorNombre || '-')}: ${esc(m.entrega.motivoCancelacion || '')} (no cuenta en el stock)</span>` : '',
@@ -1693,7 +1691,7 @@ function pendientesPT() {
   const r = {};
   for (const m of S.movs) {
     if (m.anulado) continue;
-    const pend = (m.etapa === 'PRODUCIDO' && m.envioPT?.estado === 'PENDIENTE') || (m.entrega?.destino === 'TERMINADO' && m.entrega.estado === 'PENDIENTE_TERMINADO');
+    const pend = m.etapa === 'PRODUCIDO' && m.envioPT?.estado === 'PENDIENTE'; /* [SIN DIRECTO→PT 22-dic] */
     if (pend) for (const it of (m.items || [])) r[it.nombre] = (r[it.nombre] || 0) + (Number(it.cantidad) || 0);
   }
   return r;
@@ -1995,7 +1993,7 @@ function accionEntrega(m) {
   if (est === 'PENDIENTE_PRODUCCION' && puede('PRODUCCION')) return '✔ Confirmar lo recibido';
   if (est === 'PENDIENTE_RECEPCION' && puede('RECEPCION')) return '✔ Confirmar salida';
   if (est === 'PENDIENTE_CONF_PRODUCCION' && puede('PRODUCCION')) return '✔ Confirmar lo que retiré'; /* [CONFIRMA PRODUCCIÓN] */
-  if (est === 'PENDIENTE_TERMINADO' && puede('TERMINADO')) return '✔ Confirmar recibido en P. terminado'; /* [DIRECTO→PT] */
+  if (est === 'PENDIENTE_TERMINADO' && puede('TERMINADO')) return '✔ Cerrar retiro antiguo'; /* [SIN DIRECTO→PT 22-dic] ya cuenta en producción; solo cierra el pendiente */
   if (est === 'PENDIENTE_DEVOLUCION' && puede('RECEPCION')) return Number(m.entrega.totalFaltante) > 0 ? '✔ Revisar dañados y faltantes' : '✔ Recibir dañados';
   return '';
 }
@@ -2032,7 +2030,7 @@ function htmlPendientesEntrega(tab) {
 function avisoEntregasInicio() {
   const n = entregasAbiertas().filter(m => accionEntrega(m)).length;
   if (!n) return '';
-  const destino = entregasAbiertas().some(m => m.entrega.estado === 'PENDIENTE_TERMINADO' && accionEntrega(m)) ? 'TERMINADO' : puede('PRODUCCION') && entregasAbiertas().some(m => ['PENDIENTE_PRODUCCION', 'PENDIENTE_CONF_PRODUCCION'].includes(m.entrega.estado) && accionEntrega(m)) ? 'PRODUCCION' : 'RECEPCION';
+  const destino = entregasAbiertas().some(m => m.entrega.estado === 'PENDIENTE_TERMINADO' && accionEntrega(m)) ? 'historial' : /* [SIN DIRECTO→PT 22-dic] los antiguos se cierran desde el Historial */ puede('PRODUCCION') && entregasAbiertas().some(m => ['PENDIENTE_PRODUCCION', 'PENDIENTE_CONF_PRODUCCION'].includes(m.entrega.estado) && accionEntrega(m)) ? 'PRODUCCION' : 'RECEPCION';
   return `<div class="msg warn" style="display:flex;align-items:center;gap:10px;justify-content:space-between">
     <span>🔔 Tienes <b>${n}</b> entrega(s) por confirmar (Recepción / Producción / P. terminado).</span>
     <button class="btn btn-main btn-sm" onclick="irA('${destino}')">Ver</button></div>`;
@@ -2064,7 +2062,7 @@ function abrirConfirmarEntrega(id) {
   if (est === 'PENDIENTE_CONF_PRODUCCION') { /* [CONFIRMA PRODUCCIÓN] Producción confirma lo que retiró de Recepción, ya confirmado por Recepción */
     openModal(`<h3>✔ Confirmar lo que retiré de Recepción</h3>${cab}
       <div class="mov-meta">Recepción ya confirmó esta salida: <b>${esc(m.entrega.recepcionPorNombre || '-')}</b>${m.entrega.notaRecepcion ? '<br>Obs. Recepción: ' + esc(m.entrega.notaRecepcion) : ''}</div>
-      <div class="msg info">Verifica que esto sea lo que realmente sacaste de la bodega de Recepción.${m.entrega.destino === 'TERMINADO' ? ' Al confirmar, pasa a P. terminado.' : ''}</div>
+      <div class="msg info">Verifica que esto sea lo que realmente sacaste de la bodega de Recepción.${m.entrega.destino === 'TERMINADO' ? ' Retiro antiguo: queda como materia prima en producción.' : ''}</div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Producto</th><th class="n">Retiré</th></tr></thead><tbody>
         ${(m.items || []).map(i => `<tr><td>${esc(i.nombre)}${i.categoria ? `<br><small style="color:var(--muted)">${esc(i.categoria)}</small>` : ''}</td><td class="n"><b>${num(i.cantidad)}</b></td></tr>`).join('')}
       </tbody><tfoot><tr><td><b>TOTAL</b></td><td class="n"><b>${num(m.totalUnidades)}</b></td></tr></tfoot></table></div>
@@ -2177,7 +2175,7 @@ function guardarConfirmRecepcion(id, ok) {
   const m = S.movs.find(x => x._id === id); if (!m || m.entrega?.estado !== 'PENDIENTE_RECEPCION') return closeModal();
   const nota = upper($('#notaEntrega')?.value, 300);
   if (!ok && !nota) return alert('Escribe en la observación qué no está conforme.');
-  if (!confirm(ok ? (m.entrega.destino === 'TERMINADO' ? '¿Confirmas que Producción retiró exactamente esto? Quedará pendiente de que Producción lo confirme y luego P. terminado.' : '¿Confirmas que Producción retiró exactamente estos insumos? Quedará pendiente de que Producción lo confirme.') : '¿Marcar esta salida como NO CONFORME?')) return;
+  if (!confirm(ok ? '¿Confirmas que Producción retiró exactamente estos insumos? Quedará pendiente de que Producción lo confirme.' : '¿Marcar esta salida como NO CONFORME?')) return;
   db.collection('bodMovimientos').doc(id).update({
     'entrega.estado': ok ? 'PENDIENTE_CONF_PRODUCCION' : 'CON_DIFERENCIA', 'entrega.recepcionConforme': ok, 'entrega.notaRecepcion': nota,
     'entrega.recepcionPor': S.user.uid, 'entrega.recepcionPorNombre': S.nombre, 'entrega.recepcionEn': TS(), 'entrega.recepcionLocal': Date.now()
@@ -2189,12 +2187,12 @@ function guardarConfirmProduccionSalida(id, ok) { /* [CONFIRMA PRODUCCIÓN] Prod
   const nota = upper($('#notaEntrega')?.value, 300);
   if (!ok && !nota) return alert('Escribe en la observación qué no está conforme.');
   if (!confirm(ok ? '¿Confirmas que esto es lo que retiraste de Recepción?' : '¿Marcar como NO CONFORME?')) return;
-  const siguiente = m.entrega.destino === 'TERMINADO' ? 'PENDIENTE_TERMINADO' : 'CONFIRMADA';
+  const siguiente = 'CONFIRMADA'; /* [SIN DIRECTO→PT 22-dic] ya no pasa a P. terminado: queda en producción */
   db.collection('bodMovimientos').doc(id).update({
     'entrega.estado': ok ? siguiente : 'CON_DIFERENCIA', 'entrega.produccionSalidaConforme': ok, 'entrega.notaProduccionSalida': nota,
     'entrega.produccionSalidaPor': S.user.uid, 'entrega.produccionSalidaPorNombre': S.nombre, 'entrega.produccionSalidaEn': TS(), 'entrega.produccionSalidaLocal': Date.now()
   }).catch(e => alert('❌ No se pudo guardar la confirmación: ' + (e.code === 'permission-denied' ? 'faltan publicar las reglas de Firestore (confirmación de Producción).' : e.message)));
-  closeModal(); toast(ok ? (m.entrega.destino === 'TERMINADO' ? 'Confirmado: pasa a P. terminado' : 'Confirmado: queda cuadrado') : 'Marcado como no conforme');
+  closeModal(); toast(ok ? 'Confirmado: queda cuadrado' : 'Marcado como no conforme');
 }
 function guardarConfirmTerminado(id, ok) { /* [DIRECTO→PT] */
   const m = S.movs.find(x => x._id === id); if (!m || m.entrega?.estado !== 'PENDIENTE_TERMINADO') return closeModal();
